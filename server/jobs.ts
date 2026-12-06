@@ -21,7 +21,7 @@ export const filters = z.object({
   page: z.coerce.number().int().positive().default(1),
 });
 const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-export function search(rows: Record<string, any>[], f: z.infer<typeof filters>) {
+export function search(rows: Record<string, any>[], f: z.infer<typeof filters>, size = 10) {
   const seen = new Set<string>();
   const jobs = rows
     .map((r) => ({
@@ -58,5 +58,5 @@ export function search(rows: Record<string, any>[], f: z.infer<typeof filters>) 
       seen.add(key);
       return true;
     });
-  return { total: jobs.length, jobs: jobs.slice((f.page - 1) * 10, f.page * 10) };
+  return { total: jobs.length, jobs: jobs.slice((f.page - 1) * size, f.page * size) };
 }

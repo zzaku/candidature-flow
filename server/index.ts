@@ -1,3 +1,4 @@
+import { discover, preferences } from './discovery.js';
 import { installQueue } from './queue.js';
 import { filters, sources, search } from './jobs.js';
 import 'dotenv/config';
@@ -138,6 +139,19 @@ app.get('/api/config', (_req, res) => {
     aiReady: Boolean(process.env.ANTHROPIC_API_KEY),
     smtpReady: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
   });
+});
+
+app.post('/api/discover', async (req, res, next) => {
+  const options = preferences.safeParse(req.body);
+  if (!options.success) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    res.json(await discover(options.data));
+  } catch (e) {
+    next(e);
+  }
 });
 
 app.get('/api/jobs', async (req, res) => {

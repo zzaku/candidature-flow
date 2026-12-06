@@ -268,6 +268,7 @@ function App() {
   const [cvFile, setCvFile] = useState<File | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pendingCv, setPendingCv] = useState(true);
+  const [cvUnknown, setCvUnknown] = useState(false);
   const [cvInfo, setCvInfo] = useState('');
   useEffect(() => {
     const controller = new AbortController();
@@ -279,13 +280,100 @@ function App() {
         if (!controller.signal.aborted) setCvFile(new File([blob], 'CV.pdf', { type: 'application/pdf' }));
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCvInfo('Restauration impossible. Vérifie le serveur.');
+        if (!controller.signal.aborted) {
+          setCvUnknown(true);
+          setCvInfo('Restauration impossible. Vérifie le serveur.');
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setPendingCv(false);
       });
     return () => controller.abort();
   }, []);
+  const cvPanel = (
+    <section
+      className="panel cv-banner"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const f = e.dataTransfer.files[0];
+        if (f) void changeCv(f);
+      }}
+    >
+      <div className="cv-copy">
+        <strong>
+          {pendingCv
+            ? 'Vérification du CV…'
+            : cvFile
+              ? 'CV enregistré'
+              : cvUnknown
+                ? 'État du CV indisponible'
+                : 'Aucun CV importé'}
+        </strong>
+        {cvFile ? (
+          <a className="file-selected" href="/api/cv" download="CV.pdf">
+            Télécharger le CV · {Math.ceil(cvFile.size / 1024)} Ko
+          </a>
+        ) : (
+          <small>Choisis ou dépose un PDF ici · 10 Mio maximum</small>
+        )}
+        {cvInfo && <small role="status">{cvInfo}</small>}
+      </div>
+      <label className="button button-outline cv-picker">
+        {cvFile ? 'Remplacer le PDF' : 'Importer mon CV PDF'}
+        <input
+          aria-label="Importer mon CV PDF"
+          type="file"
+          accept=".pdf,application/pdf"
+          disabled={pendingCv}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void changeCv(f);
+          }}
+        />
+      </label>
+      {view === 'profile' && cvFile && (
+        <>
+          <button className="button button-outline" disabled={pendingCv} onClick={() => void changeCv(null)}>
+            Retirer le CV
+          </button>
+          {cvFile && (
+            <button
+              className="button button-soft"
+              disabled={pendingCv}
+              onClick={async () => {
+                if (!confirm('Transmettre le CV à Claude pour extraire le profil ?')) return;
+                setPendingCv(true);
+                try {
+                  const r = await fetch('/api/advice', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{"cv":true}',
+                  });
+                  const data = await r.json();
+                  if (!r.ok) throw Error();
+                  if (
+                    confirm(
+                      'Remplacer le profil actuel par ces données ?\n' +
+                        JSON.stringify(data.profile, null, 2),
+                    )
+                  )
+                    setProfile(data.profile);
+                } catch {
+                  setCvInfo('Extraction impossible. Vérifie la configuration et le PDF.');
+                } finally {
+                  setPendingCv(false);
+                }
+              }}
+            >
+              Extraire le profil avec Claude
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
   async function changeCv(file: File | null) {
     if (pendingCv) return;
     setPendingCv(true);
@@ -299,6 +387,7 @@ function App() {
         signal: AbortSignal.timeout(20000),
       });
       if (!r.ok) throw Error((await r.json()).error);
+      setCvUnknown(false);
       setCvFile(file);
       setCvInfo(file ? 'CV enregistré sur cet appareil.' : 'CV supprimé.');
     } catch (e) {
@@ -787,6 +876,10 @@ function App() {
 
           {view === 'search' && (
             <Search
+              cvPanel={cvPanel}
+              cv={cvFile}
+              pending={pendingCv}
+              aiReady={config.aiReady}
               profile={profile}
               items={applications}
               add={(job) => setApplications((current) => [{ ...newApplication(), ...job }, ...current])}
@@ -1215,6 +1308,7 @@ function App() {
                   Exporter pour l’extension
                 </button>
               </section>
+              {cvPanel}
               <div className="profile-layout">
                 <section className="panel profile-form">
                   <div className="panel-heading">
@@ -1336,84 +1430,6 @@ function App() {
                       ></span>
                     </div>
                     <small>Profil de base complété</small>
-                  </div>
-                  <div className="panel cv-upload-panel">
-                    <div className="cv-icon">
-                      <Icon name="file" />
-                    </div>
-                    <h3>CV à joindre</h3>
-                    {cvFile && (
-                      <button
-                        className="button button-soft"
-                        disabled={pendingCv}
-                        onClick={async () => {
-                          if (!confirm('Transmettre le CV à Claude pour extraire le profil ?')) return;
-                          setPendingCv(true);
-                          try {
-                            const r = await fetch('/api/advice', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: '{"cv":true}',
-                            });
-                            const data = await r.json();
-                            if (!r.ok) throw Error();
-                            if (
-                              confirm(
-                                'Remplacer le profil actuel par ces données ?\n' +
-                                  JSON.stringify(data.profile, null, 2),
-                              )
-                            )
-                              setProfile(data.profile);
-                          } catch {
-                            setCvInfo('Extraction impossible. Vérifie la configuration et le PDF.');
-                          } finally {
-                            setPendingCv(false);
-                          }
-                        }}
-                      >
-                        Extraire le profil avec Claude
-                      </button>
-                    )}
-                    <p>Le CV PDF est joint aux e-mails envoyés depuis l’application.</p>
-                    <div
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const file = e.dataTransfer.files[0];
-                        if (file) void changeCv(file);
-                      }}
-                    >
-                      <label>
-                        Choisir ou déposer le CV PDF (10 Mio)
-                        <input
-                          style={{ maxWidth: '100%' }}
-                          type="file"
-                          accept=".pdf,application/pdf"
-                          disabled={pendingCv}
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = '';
-                            if (file) void changeCv(file);
-                          }}
-                        />
-                      </label>
-                      <p role="status">{pendingCv ? 'Traitement du CV…' : cvInfo}</p>
-                      {cvFile && (
-                        <button
-                          disabled={pendingCv}
-                          className="button button-outline"
-                          onClick={() => void changeCv(null)}
-                        >
-                          Retirer le CV
-                        </button>
-                      )}
-                    </div>
-                    {cvFile && (
-                      <div className="file-selected">
-                        <Icon name="check" />
-                        {cvFile.name}
-                      </div>
-                    )}
                   </div>
                 </aside>
               </div>

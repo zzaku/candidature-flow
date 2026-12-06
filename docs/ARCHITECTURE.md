@@ -11,3 +11,9 @@ server/jobs.ts limite les appels à trois hôtes fixes, sans redirection. Les fi
 server/queue.ts enregistre les messages validés dans une transaction. Un seul processus et un seul worker sont prévus. La file compare le SHA-256 du CV courant avant chaque exécution. Les données du message sont retirées au traitement. Une coupure pendant le transfert donne un état incertain à vérifier manuellement. Seules les erreurs de connexion identifiées permettent deux reprises à une minute d’intervalle. Le journal des transitions est disponible sur /api/events. Pour PostgreSQL, extraire les requêtes de ces modules et prévoir une réservation transactionnelle des tâches entre workers avant toute réplication.
 
 L’extension MV3 n’a pas de permission permanente sur les sites. Elle injecte le script sur action explicite et ne dispose ni des clés ni d’un canal privilégié vers le serveur. Les pièces sont choisies dans la fenêtre de l’extension. Aucune validation de formulaire automatique.
+
+## Recherche combinée
+
+Le navigateur lit localement les huit premières pages du PDF (12 000 caractères maximum) avec PDF.js. Le serveur local classe les annonces par correspondance avec les intitulés, les compétences et la ville du profil. Sans texte lisible, le profil reste utilisable. Une demande explicite permet de transmettre le parcours à Claude pour enrichir les intitulés. Aucun texte du profil ne part vers les portails employeurs.
+
+server/discovery.ts utilise une liste de dix portails, un cache de cinq minutes et une agrégation tolérante aux erreurs partielles. Les six portails SmartRecruiters sont limités aux 100 premières offres en France par employeur. Les autres portails peuvent inclure des postes internationaux. Les filtres de contrat dépendent des données et des intitulés disponibles. Le classement reste indicatif.

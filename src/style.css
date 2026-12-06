@@ -244,3 +244,35 @@ input[type="checkbox"] { accent-color: #4568f1; width: 13px; height: 13px; curso
 .discovery p{margin:12px 0;line-height:1.6;color:#495873}
 .discovery a{color:#354cab}
 .discovery button{margin:4px}
+.cv-banner{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:19px 22px;margin:18px 0;border:1px dashed #a9bbed;background:#f7f9ff}
+.cv-copy{display:grid;gap:5px;flex:1 1 190px;color:#1d3157;font-size:15px}
+.cv-copy small,.finder small{font-size:12px;color:#526484;line-height:1.5}
+.cv-copy .file-selected{margin:0;color:#206453}
+.cv-picker{position:relative;overflow:hidden;cursor:pointer}
+.cv-picker input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.cv-picker:focus-within{outline:3px solid #93afff}
+.job-search{max-width:960px;margin:auto}
+.job-search h1{font-size:clamp(24px,4vw,32px);letter-spacing:-.04em}
+.finder{padding:clamp(16px,3vw,30px);overflow-wrap:anywhere}
+.finder h2{font-size:20px;letter-spacing:-.025em}
+.finder p{font-size:14px;line-height:1.55;color:#50627e;margin:8px 0 16px}
+.finder fieldset{border:0;padding:0;min-width:0}
+.finder legend{font-weight:700;font-size:13px;margin-bottom:10px}
+.finder .choices{display:flex;gap:8px;flex-wrap:wrap}
+.choices label,.choices button,.ai-choice{display:flex;align-items:center;gap:7px;cursor:pointer;color:#425370;font:inherit;font-size:13px;font-weight:600}
+.choices label,.choices button{border-radius:25px;border:1px solid #d2daea;padding:8px 13px;background:white}
+.choices label:has(:checked),.choices button[aria-pressed=true]{background:#edf2ff;color:#2f50be;border-color:#b3c5ff}
+.finder input[type=checkbox]{width:15px;height:15px;accent-color:#4165e8}
+.finder .scope{font-size:12px;margin:10px 0 16px}
+.finder details{margin:16px 0;border-top:1px solid #e6ebf5;padding-top:15px}
+.finder summary{cursor:pointer;font-size:14px;color:#3e5280;font-weight:600}
+.refine{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:12px;margin:16px 0}
+.finder details label{display:grid;gap:6px;font-size:13px;font-weight:600;min-width:0}
+.finder details input,.finder select{border:1px solid #cdd6e8;background:white;color:#263955;border-radius:9px;padding:10px;min-width:0;width:100%;font-size:14px}
+.finder .start-search{width:100%;min-height:46px;font-size:15px}
+.finder article{border-top:1px solid #e2e8f4;padding:20px 0}
+.finder article h3{margin:6px 0;font-size:18px}
+.finder article a{color:#243d83}
+.finder article button{margin:4px 8px 4px 0}
+.reason{color:#146854;font-size:13px;font-weight:600}
+@media(max-width:520px){.cv-banner{padding:16px}.cv-banner .button{width:100%}.choices label,.choices button{padding:8px 10px;font-size:12px}}

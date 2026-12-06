@@ -1,41 +1,103 @@
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Application, CandidateProfile } from './types';
+const labels = { lever: 'Lever', greenhouse: 'Greenhouse', smart: 'SmartRecruiters' };
+type Source = keyof typeof labels;
+const all = Object.keys(labels) as Source[];
 type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'> & {
   city: string;
   contract: string;
+  source: Source;
+  matches: string[];
+  local: boolean;
 };
+type Result = { jobs: Job[]; total: number; roles: string[]; failed: string[]; count: number };
 export function Search({
   profile,
   add,
   items,
+  cvPanel,
+  cv,
+  pending,
+  aiReady,
 }: {
   profile: CandidateProfile;
   add: (job: Job) => void;
   items: Application[];
+  cvPanel: ReactNode;
+  cv: File | null;
+  pending: boolean;
+  aiReady: boolean;
 }) {
-  const [jobs, setJobs] = useState<Job[]>([]),
+  const [sources, setSources] = useState(all),
+    [contract, setContract] = useState(''),
+    [city, setCity] = useState(''),
+    [q, setQ] = useState(''),
+    [custom, setCustom] = useState('');
+  const [ai, setAi] = useState(false),
+    [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(''),
-    [busy, setBusy] = useState(false);
-  const [page, setPage] = useState(1),
-    [total, setTotal] = useState(0),
-    [query, setQuery] = useState('');
-  const [advice, setAdvice] = useState<Record<string, string>>({});
-  async function load(q: string, n: number) {
+    [page, setPage] = useState(1);
+  const [result, setResult] = useState<Result | null>(null),
+    [advice, setAdvice] = useState<Record<string, string>>({});
+  const [document, setDocument] = useState<{ file: File; text: string } | null>(null);
+  const reading = cv && document?.file !== cv;
+  const text = cv && document?.file === cv ? document.text : '';
+  const background = [
+    profile.headline,
+    profile.skills.join(' '),
+    profile.tools.join(' '),
+    profile.experience,
+    profile.summary,
+    text,
+  ]
+    .join(' ')
+    .trim()
+    .slice(0, 20000);
+  useEffect(() => {
+    let active = true;
+    setResult(null);
+    setNotice('');
+    setAi(false);
+    if (cv)
+      import('./lib/pdfText')
+        .then((m) => m.pdfText(cv))
+        .catch(() => '')
+        .then((value) => {
+          if (active) setDocument({ file: cv, text: value });
+        });
+    else setDocument(null);
+    return () => {
+      active = false;
+    };
+  }, [cv]);
+  async function load(n: number) {
     setBusy(true);
     setNotice('');
-    setJobs([]);
-    setTotal(0);
+    setResult(null);
     try {
-      const r = await fetch('/api/jobs?' + q + '&page=' + n);
+      const r = await fetch('/api/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(75000),
+        body: JSON.stringify({
+          sources,
+          contract,
+          city,
+          q,
+          custom: sources.length === 1 ? custom : '',
+          profile: background,
+          near: profile.city,
+          ai,
+          page: n,
+        }),
+      });
       if (!r.ok) throw Error();
-      const data = await r.json();
-      setJobs(data.jobs);
+      const data: Result = await r.json();
+      if (data.failed.length === data.count) throw Error();
+      setResult(data);
       setPage(n);
-      setTotal(data.total);
-      setQuery(q);
-      setNotice(data.total + ' offre(s) trouvée(s)');
     } catch {
-      setNotice('Source inaccessible. Vérifie l’identifiant du site carrière.');
+      setNotice('Recherche indisponible. Réessaie ou sélectionne une autre source.');
     } finally {
       setBusy(false);
     }
@@ -46,7 +108,14 @@ export function Search({
       const r = await fetch('/api/advice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ candidate: profile, application: { ...j, kind: 'offer' } }),
+        body: JSON.stringify({
+          candidate: {
+            ...profile,
+            name: profile.name || 'Candidat',
+            experience: [profile.experience, text].join(' ').slice(0, 7000),
+          },
+          application: { ...j, kind: 'offer' },
+        }),
       });
       const data = await r.json();
       setAdvice({ ...advice, [j.offerUrl]: data.result || data.error });
@@ -56,85 +125,233 @@ export function Search({
       setBusy(false);
     }
   }
+  function reset() {
+    setSources(all);
+    setContract('');
+    setQ('');
+    setCity('');
+    setCustom('');
+    setResult(null);
+    setNotice('');
+  }
   return (
-    <section className="panel discovery">
-      <h1>Recherche d’offres</h1>
-      <p>
-        Indique l’identifiant public de l’entreprise sur son site carrière. Pour SmartRecruiters, les 100
-        premières offres sont consultées.
-      </p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void load(
-            new URLSearchParams(
-              new FormData(e.currentTarget) as unknown as Record<string, string>,
-            ).toString(),
-            1,
-          );
-        }}
-      >
-        <label>
-          Source
-          <select name="source">
-            <option value="lever">Lever</option>
-            <option value="greenhouse">Greenhouse</option>
-            <option value="smart">SmartRecruiters</option>
-          </select>
-        </label>
-        <label>
-          Identifiant entreprise
-          <input required name="board" pattern="[a-zA-Z0-9_\-]+" placeholder="ex. stripe" />
-        </label>
-        <label>
-          Mots-clés
-          <input name="q" />
-        </label>
-        <label>
-          Lieu
-          <input name="city" />
-        </label>
-        <label>
-          Contrat
-          <input name="contract" />
-        </label>
-        <button disabled={busy} className="button button-primary">
-          Rechercher
-        </button>
-      </form>
-      <p role="status">{busy ? 'Chargement…' : notice}</p>
-      {jobs.map((j) => (
-        <article key={j.offerUrl}>
-          <h3>
-            <a target="_blank" rel="noreferrer" href={j.offerUrl}>
-              {j.position} ↗
-            </a>
-          </h3>
-          <p>{[j.company, j.city, j.contract].filter(Boolean).join(' · ')}</p>
-          <p>{j.description.slice(0, 230)}</p>
-          <button className="button button-outline" disabled={busy} onClick={() => analyse(j)}>
-            Analyser avec Claude
+    <div className="job-search">
+      <div className="eyebrow">RECHERCHE D’OFFRES</div>
+      <h1>Trouver un emploi</h1>
+      {cvPanel}
+      <section className="panel finder">
+        <h2>
+          {reading
+            ? 'Lecture du CV…'
+            : background
+              ? 'Les offres qui te correspondent'
+              : 'Explorer les offres'}
+        </h2>
+        <p>
+          {cv && !reading && !text
+            ? 'Ce PDF ne contient pas de texte lisible. Utilise « Extraire le profil avec Claude » dans Mon profil pour un CV scanné. '
+            : ''}
+          {background
+            ? 'Les métiers et compétences de ton ' +
+              (text ? 'CV' : 'profil') +
+              ' guident le classement. ' +
+              (profile.city ? 'Priorité à ' + profile.city + '.' : '')
+            : 'Tu peux commencer sans rien remplir. Ajoute ton CV pour personnaliser le classement.'}
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void load(1);
+          }}
+          onChange={() => {
+            setResult(null);
+            setNotice('');
+          }}
+        >
+          <fieldset disabled={busy}>
+            <legend>Sources</legend>
+            <div className="choices">
+              <button
+                type="button"
+                aria-pressed={sources.length === all.length}
+                onClick={() => {
+                  setSources(all);
+                  setCustom('');
+                  setResult(null);
+                }}
+              >
+                Toutes
+              </button>
+              {all.map((s) => (
+                <label key={s}>
+                  <input
+                    type="checkbox"
+                    checked={sources.includes(s)}
+                    onChange={() => {
+                      setCustom('');
+                      setSources(sources.includes(s) ? sources.filter((x) => x !== s) : [...sources, s]);
+                    }}
+                  />
+                  {labels[s]}
+                </label>
+              ))}
+            </div>
+            <p className="scope">
+              {sources.length === 0
+                ? 'Sélectionne au moins une source.'
+                : 'Sélection de sites employeurs · Tous les contrats par défaut'}
+            </p>
+            {aiReady && background && (
+              <label className="ai-choice">
+                <input type="checkbox" checked={ai} onChange={(e) => setAi(e.target.checked)} />
+                Affiner avec Claude
+              </label>
+            )}
+            {ai && (
+              <small>
+                Le texte du CV et le parcours seront transmis à Claude pour suggérer des métiers. Un appel
+                peut être facturé.
+              </small>
+            )}
+            <details>
+              <summary>
+                Affiner la recherche{contract || city || q || custom ? ' · filtres actifs' : ' (facultatif)'}
+              </summary>
+              <div className="refine">
+                <label>
+                  Contrat
+                  <select value={contract} onChange={(e) => setContract(e.target.value)}>
+                    <option value="">Tous les contrats</option>
+                    {['CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance'].map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Ville
+                  <input
+                    maxLength={150}
+                    placeholder="Toutes les villes"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Métier ou compétence
+                  <input
+                    maxLength={120}
+                    placeholder="Ex. comptabilité"
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                  />
+                </label>
+              </div>
+              {sources.length === 1 && (
+                <details>
+                  <summary>Ajouter un portail précis</summary>
+                  <label>
+                    Code du site carrière {labels[sources[0]]}
+                    <input
+                      value={custom}
+                      onChange={(e) => setCustom(e.target.value)}
+                      pattern="[a-zA-Z0-9_\-]{1,80}"
+                      placeholder="Facultatif"
+                    />
+                  </label>
+                  <small>
+                    Pour chercher uniquement sur ce portail, indique le code figurant dans son URL. Laisse
+                    vide pour la sélection automatique.
+                  </small>
+                </details>
+              )}
+              <button type="button" className="button button-outline" onClick={reset}>
+                Réinitialiser les filtres
+              </button>
+            </details>
+            <button
+              className="button button-primary start-search"
+              disabled={!!reading || pending || !sources.length}
+            >
+              {busy ? 'Recherche en cours…' : background ? 'Trouver les offres adaptées' : 'Voir les offres'}
+            </button>
+          </fieldset>
+        </form>
+        <div role="status">
+          {notice}
+          {result && (
+            <>
+              <p>
+                {result.total
+                  ? result.total + ' offres · ' + result.jobs.length + ' affichées'
+                  : 'Aucune offre avec ces critères. Essaie sans filtre.'}
+              </p>
+              {result.failed.length > 0 && (
+                <p>Résultats partiels. Portails indisponibles · {result.failed.join(', ')}</p>
+              )}
+              {ai && (
+                <p>
+                  {result.roles.length
+                    ? 'Métiers suggérés · ' + result.roles.join(' · ')
+                    : 'Claude indisponible, classement local utilisé.'}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        {result?.jobs.map((j) => (
+          <article key={j.offerUrl}>
+            <small>
+              {labels[j.source]} · {j.company}
+            </small>
+            <h3>
+              <a href={j.offerUrl} target="_blank" rel="noreferrer">
+                {j.position} ↗
+              </a>
+            </h3>
+            <p>{[j.city, j.contract].filter(Boolean).join(' · ')}</p>
+            {(j.matches.length > 0 || j.local) && (
+              <div className="reason">
+                {[...(j.local ? ['Proche de ta ville'] : []), ...j.matches].join(' · ')}
+              </div>
+            )}
+            <p>{j.description.slice(0, 220)}</p>
+            <button
+              className="button button-primary"
+              disabled={items.some((i) => i.offerUrl === j.offerUrl)}
+              onClick={() => add(j)}
+            >
+              {items.some((i) => i.offerUrl === j.offerUrl) ? 'Déjà ajouté' : 'Ajouter au suivi'}
+            </button>
+            {aiReady && background && (
+              <button
+                className="button button-outline"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    !text ||
+                    ai ||
+                    confirm('Transmettre le texte du CV à Claude pour analyser cette offre ?')
+                  )
+                    void analyse(j);
+                }}
+              >
+                Analyser avec Claude
+              </button>
+            )}
+            <p style={{ whiteSpace: 'pre-wrap' }}>{advice[j.offerUrl]}</p>
+          </article>
+        ))}
+        {result && page > 1 && (
+          <button className="button button-outline" disabled={busy} onClick={() => load(page - 1)}>
+            Précédent
           </button>
-          <button
-            className="button button-primary"
-            disabled={items.some((i) => i.offerUrl === j.offerUrl)}
-            onClick={() => add(j)}
-          >
-            Ajouter au suivi
+        )}
+        {result && page * 10 < result.total && (
+          <button className="button button-outline" disabled={busy} onClick={() => load(page + 1)}>
+            Suivant
           </button>
-          <p style={{ whiteSpace: 'pre-wrap' }}>{advice[j.offerUrl]}</p>
-        </article>
-      ))}
-      {page > 1 && (
-        <button disabled={busy} onClick={() => load(query, page - 1)}>
-          Précédent
-        </button>
-      )}
-      {page * 10 < total && (
-        <button disabled={busy} onClick={() => load(query, page + 1)}>
-          Suivant
-        </button>
-      )}
-    </section>
+        )}
+      </section>
+    </div>
   );
 }

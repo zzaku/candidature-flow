@@ -87,7 +87,7 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   assert.equal((await fetch(url + '/api/cv', { headers: { origin: 'https://example.org' } })).status, 403);
   assert.equal((await fetch(url + '/api/cv')).status, 204);
   const doc = await PDFDocument.create();
-  doc.addPage();
+  doc.addPage().drawText('Assistant administratif Excel');
   const buffer = Buffer.from(await doc.save());
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -136,6 +136,26 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   await post('/api/queue', { ...job, start: Date.now() + 60000 });
   await post('/api/stop', {});
   assert.equal((await queue())[0].state, 'annulé');
+  await page.locator('.mobile-menu').click();
+  await page.getByRole('button', { name: 'Recherche', exact: true }).click();
+  await page.getByText('Trouver les offres adaptées').waitFor();
+  assert.equal(await page.locator('.choices input:checked').count(), 3);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  let sent;
+  await page.route('**/api/discover', (route) => {
+    sent = route.request().postDataJSON();
+    return route.fulfill({ json: { jobs: [], roles: [], failed: [], count: 10, total: 0 } });
+  });
+  await page.locator('.start-search').click();
+  await page.getByText(/Aucune offre avec ces critères/).waitFor();
+  assert.match(sent.profile, /Assistant administratif Excel/);
+  assert.equal(sent.ai, false);
+  assert.equal(sent.custom, '');
+  await page.getByLabel('Lever', { exact: true }).uncheck();
+  await page.locator('.start-search').click();
+  await page.getByText(/Aucune offre avec ces critères/).waitFor();
+  assert.deepEqual(sent.sources, ['greenhouse', 'smart']);
+  await page.locator('.top-avatar').click();
   await page.getByText('Retirer le CV').click();
   await page.getByText('CV supprimé.').waitFor();
 });
@@ -196,4 +216,24 @@ test('profil Claude en JSON brut ou encadré, sans texte arbitraire', async () =
     db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('classement selon le CV, les métiers suggérés et le contrat', async () => {
+  const { rank } = await import('../server/discovery.ts');
+  const job = {
+    company: 'Test',
+    source: 'lever',
+    city: 'Nantes',
+    description: '',
+    position: 'Vendeur',
+    contract: 'CDI',
+  };
+  const jobs = [job, { ...job, position: 'Assistant administratif', contract: 'CDD' }, job];
+  const opts = { city: '', near: '', q: '', contract: '', profile: 'Assistant administratif' };
+  assert.equal(rank(jobs, opts)[0].position, 'Assistant administratif');
+  assert.equal(rank(jobs, { ...opts, contract: 'CDI' }).length, 1);
+  assert.equal(
+    rank(jobs, { ...opts, profile: '' }, ['Assistant administratif'])[0].position,
+    'Assistant administratif',
+  );
 });
