@@ -156,6 +156,16 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   await page.getByText(/Aucune offre avec ces critères/).waitFor();
   assert.deepEqual(sent.sources, ['greenhouse', 'smart']);
   await page.locator('.top-avatar').click();
+  const { defaultProfile } = await import('../src/data.ts');
+  await page.route('**/api/advice', (route) =>
+    route.fulfill({ json: { profile: { ...defaultProfile, name: 'Test Exemple', skills: ['Excel'] } } }),
+  );
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Compléter avec mon CV et Claude' }).click();
+  await page.getByRole('button', { name: 'Appliquer la sélection (2)' }).click();
+  await page.getByText('Profil complété et enregistré.').waitFor();
+  await page.getByRole('button', { name: 'Annuler la fusion' }).click();
+  await page.getByText('Modification annulée.').waitFor();
   await page.getByText('Retirer le CV').click();
   await page.getByText('CV supprimé.').waitFor();
 });
@@ -236,4 +246,24 @@ test('classement selon le CV, les métiers suggérés et le contrat', async () =
     rank(jobs, { ...opts, profile: '' }, ['Assistant administratif'])[0].position,
     'Assistant administratif',
   );
+});
+
+test('restauration et fusion sans écraser les saisies', async () => {
+  const { combine } = await import('../src/lib/profile.ts');
+  const { defaultProfile } = await import('../src/data.ts');
+  const before = { ...defaultProfile, name: 'Test', skills: ['Excel'], summary: 'Présentation récente' };
+  const saved = {
+    ...defaultProfile,
+    name: 'Ancien',
+    city: 'Nice',
+    skills: ['excel', 'Word'],
+    summary: 'Autre texte',
+  };
+  const restored = combine(before, saved);
+  assert.equal(restored.name, 'Test');
+  assert.equal(restored.city, 'Nice');
+  assert.deepEqual(restored.skills, ['Excel', 'Word']);
+  assert.equal(restored.summary, before.summary);
+  assert.deepEqual(combine(restored, saved), restored);
+  assert.deepEqual(combine(before, saved, ['summary']), { ...before, summary: saved.summary });
 });

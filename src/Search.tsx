@@ -149,7 +149,7 @@ export function Search({
         </h2>
         <p>
           {cv && !reading && !text
-            ? 'Ce PDF ne contient pas de texte lisible. Utilise « Extraire le profil avec Claude » dans Mon profil pour un CV scanné. '
+            ? 'Ce PDF ne contient pas de texte lisible. Utilise « Compléter avec mon CV et Claude » dans Mon profil pour un CV scanné. '
             : ''}
           {background
             ? 'Les métiers et compétences de ton ' +

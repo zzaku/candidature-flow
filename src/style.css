@@ -276,3 +276,9 @@ input[type="checkbox"] { accent-color: #4568f1; width: 13px; height: 13px; curso
 .finder article button{margin:4px 8px 4px 0}
 .reason{color:#146854;font-size:13px;font-weight:600}
 @media(max-width:520px){.cv-banner{padding:16px}.cv-banner .button{width:100%}.choices label,.choices button{padding:8px 10px;font-size:12px}}
+.merge-review{padding:0 22px;overflow:auto;max-height:52vh;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.merge-review label{display:flex;gap:12px;align-items:flex-start;border-bottom:1px solid #dbe5f2;padding:14px 0;cursor:pointer}
+.merge-review input{margin-top:4px;accent-color:#4165e8}
+.merge-review strong,.merge-review small{display:block;margin-bottom:6px}
+.merge-review small{color:#526484}
+.merge-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;padding:18px}

@@ -2,7 +2,7 @@ import { discover, preferences } from './discovery.js';
 import { installQueue } from './queue.js';
 import { filters, sources, search } from './jobs.js';
 import 'dotenv/config';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -78,6 +78,20 @@ const candidateSchema = z.object({
   skills: z.array(z.string().max(100)).max(40).optional().default([]),
   tools: z.array(z.string().max(100)).max(30).optional().default([]),
   experience: z.string().max(7000).optional().default(''),
+});
+
+app.post('/api/profile/recover', (_, res) => {
+  const file = resolve(process.env.FLOW_DATA || 'local-data', 'profil-candidat.json');
+  if (!existsSync(file)) {
+    res.sendStatus(204);
+    return;
+  }
+  try {
+    const profile = candidateSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+    res.json(profile);
+  } catch {
+    res.status(422).json({ error: 'Sauvegarde locale illisible.' });
+  }
 });
 
 const applicationSchema = z.object({

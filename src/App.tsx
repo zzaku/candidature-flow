@@ -1,3 +1,4 @@
+import { combine, display, fields, keys, type FieldKey } from './lib/profile';
 import { readBackup } from './lib/backup';
 import { Search } from './Search';
 import { useEffect, useMemo, useState } from 'react';
@@ -290,6 +291,36 @@ function App() {
       });
     return () => controller.abort();
   }, []);
+  const [proposal, setProposal] = useState<CandidateProfile | null>(null);
+  const [selection, setSelection] = useState<FieldKey[]>([]);
+  const [previous, setPrevious] = useState<CandidateProfile | null>(null);
+  useEffect(() => {
+    const marker = 'candidature-flow.recovered.v1';
+    const ctrl = new AbortController();
+    async function restore() {
+      try {
+        if (localStorage.getItem(marker)) return;
+        const r = await fetch('/api/profile/recover', { method: 'POST', signal: ctrl.signal });
+        if (r.status === 204) return;
+        if (!r.ok) throw Error();
+        const saved: CandidateProfile = await r.json();
+        if (ctrl.signal.aborted) return;
+        const current = loadProfile();
+        const merged = combine(current, saved);
+        saveProfile(merged);
+        setProfile(merged);
+        localStorage.setItem(marker, '1');
+        setCvInfo('Ancien profil récupéré. Tes saisies ont été conservées.');
+      } catch {
+        if (!ctrl.signal.aborted)
+          setCvInfo('Récupération du profil indisponible. Recharge la page pour réessayer.');
+      }
+    }
+    void restore();
+    return () => ctrl.abort();
+  }, []);
+  const suggested = proposal ? combine(profile, proposal, keys) : profile;
+  const changes = keys.filter((k) => display(profile[k]) !== display(suggested[k]));
   const cvPanel = (
     <section
       className="panel cv-banner"
@@ -343,7 +374,12 @@ function App() {
               className="button button-soft"
               disabled={pendingCv}
               onClick={async () => {
-                if (!confirm('Transmettre le CV à Claude pour extraire le profil ?')) return;
+                if (
+                  !confirm(
+                    'Transmettre ton PDF à Claude pour comparer le CV à ton profil ? Tu pourras vérifier les changements avant de les appliquer.',
+                  )
+                )
+                  return;
                 setPendingCv(true);
                 try {
                   const r = await fetch('/api/advice', {
@@ -353,13 +389,10 @@ function App() {
                   });
                   const data = await r.json();
                   if (!r.ok) throw Error();
-                  if (
-                    confirm(
-                      'Remplacer le profil actuel par ces données ?\n' +
-                        JSON.stringify(data.profile, null, 2),
-                    )
-                  )
-                    setProfile(data.profile);
+                  const incoming: CandidateProfile = data.profile;
+                  const merged = combine(profile, incoming);
+                  setSelection(keys.filter((k) => display(merged[k]) !== display(profile[k])));
+                  setProposal(incoming);
                 } catch {
                   setCvInfo('Extraction impossible. Vérifie la configuration et le PDF.');
                 } finally {
@@ -367,10 +400,22 @@ function App() {
                 }
               }}
             >
-              Extraire le profil avec Claude
+              Compléter avec mon CV et Claude
             </button>
           )}
         </>
+      )}
+      {previous && view === 'profile' && (
+        <button
+          className="button button-outline"
+          onClick={() => {
+            setProfile(previous);
+            setPrevious(null);
+            setCvInfo('Modification annulée.');
+          }}
+        >
+          Annuler la fusion
+        </button>
       )}
     </section>
   );
@@ -1638,6 +1683,52 @@ function App() {
         </Modal>
       )}
 
+      {proposal && (
+        <Modal
+          title="Compléter mon profil"
+          subtitle="Les ajouts sont cochés. Tes informations actuelles restent prioritaires."
+          onClose={() => setProposal(null)}
+        >
+          <div className="merge-review">
+            {!changes.length && <p>Ton profil contient déjà les informations trouvées dans ce CV.</p>}
+            {changes.map((k) => (
+              <label key={k}>
+                <input
+                  type="checkbox"
+                  checked={selection.includes(k)}
+                  onChange={(e) =>
+                    setSelection(e.target.checked ? [...selection, k] : selection.filter((x) => x !== k))
+                  }
+                />
+                <span>
+                  <strong>{fields[k]}</strong>
+                  {display(profile[k]) && <small>Actuellement · {display(profile[k])}</small>}
+                  <span>{display(suggested[k])}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className="merge-actions">
+            <button className="button button-outline" onClick={() => setProposal(null)}>
+              Fermer
+            </button>
+            {changes.length > 0 && (
+              <button
+                className="button button-primary"
+                disabled={!selection.length}
+                onClick={() => {
+                  setPrevious(profile);
+                  setProfile(combine(profile, proposal, selection));
+                  setProposal(null);
+                  setCvInfo('Profil complété et enregistré.');
+                }}
+              >
+                Appliquer la sélection ({selection.length})
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
       {activeApplication && (
         <Modal
           title={activeApplication.company}
