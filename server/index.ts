@@ -8,7 +8,7 @@ import express from 'express';
 import multer from 'multer';
 import nodemailer from 'nodemailer';
 import { db, validPdf } from './store.js';
-import { claude, usage } from './ai.js';
+import { claude, usage, parseProfileJson } from './ai.js';
 import PDFDocument from 'pdfkit';
 import { z } from 'zod';
 
@@ -182,7 +182,7 @@ app.post('/api/advice', async (req, res) => {
           { type: 'text', text: 'Extrais le profil.' },
         ],
       );
-      res.json({ profile: candidateSchema.parse(JSON.parse(result)) });
+      res.json({ profile: candidateSchema.parse(parseProfileJson(result)) });
       return;
     }
     const candidate = candidateSchema.parse(req.body.candidate);

@@ -78,3 +78,8 @@ export async function claude(system: string, content: unknown, simple = false) {
     busy = false;
   }
 }
+
+export function parseProfileJson(text: string): unknown {
+  const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(text.trim());
+  return JSON.parse(fenced?.[1] ?? text);
+}

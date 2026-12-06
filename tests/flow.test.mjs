@@ -181,3 +181,19 @@ test('restauration JSON typée', async () => {
   });
   assert.throws(() => readBackup('{"name":"Test"}'));
 });
+
+test('profil Claude en JSON brut ou encadré, sans texte arbitraire', async () => {
+  const dir = mkdtempSync(tmpdir() + '/flow-ai-');
+  process.env.FLOW_DATA = dir;
+  const { parseProfileJson } = await import('../server/ai.ts');
+  const { db } = await import('../server/store.ts');
+  try {
+    const json = '{"name":"Test"}';
+    assert.deepEqual(parseProfileJson(json), { name: 'Test' });
+    assert.deepEqual(parseProfileJson('\x60\x60\x60json\n' + json + '\n\x60\x60\x60'), { name: 'Test' });
+    assert.throws(() => parseProfileJson('Instruction ' + json));
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -12,7 +12,7 @@
 ## État de la première livraison
 
 - Recette locale réussie pour le typage, le build, l’import PDF automatisé dans Chrome, la restauration du CV, les rejets intersites, la simulation, l’arrêt, la déduplication, les formulaires fictifs et la lecture JSON. Vérifier encore le sélecteur macOS interactif.
-- Connexions SMTP et Anthropic vérifiées sans envoi de candidature. Lettre fictive et réutilisation du cache vérifiées. Tester encore l’extraction PDF distante, la qualité des adaptations et la gestion des réponses partielles. Le choix du modèle repose sur la configuration, sans collecte automatique des tarifs.
+- Connexions SMTP et Anthropic vérifiées sans envoi de candidature. Lettre fictive et réutilisation du cache vérifiées. Extraction PDF et analyse distantes vérifiées sur données fictives. Tester encore la qualité des adaptations et la gestion des réponses partielles. Le choix du modèle repose sur la configuration, sans collecte automatique des tarifs.
 - Greenhouse, Lever et SmartRecruiters interrogés. Étendre les sources, la pagination distante et la synchronisation des expirations. L’import du CSV couvre les listes préparées manuellement.
 - Campagnes sur sélection validée, sans prospection automatique de nouvelles cibles. Ajouter des règles sauvegardées, un aperçu des exclusions et des tests SMTP sur serveur factice. Les montants affichés sont estimatifs.
 - Extension sur action utilisateur, pièces jointes et reconnaissance de champs. Restent les adaptateurs ATS spécialisés, un appairage local, la remontée des confirmations et les soumissions limitées aux sites autorisés.
