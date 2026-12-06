@@ -1,3 +1,4 @@
+import { matchesZone, matchesCity } from '../shared/geo.js';
 import { z } from 'zod';
 import { search, sources } from './jobs.js';
 
@@ -10,6 +11,7 @@ const provider = z.enum(['lever', 'greenhouse', 'smart']);
 type Provider = z.infer<typeof provider>;
 export const preferences = z.object({
   sources: z.array(provider).min(1).max(3),
+  zone: z.enum(['', 'idf', '75', '77', '78', '91', '92', '93', '94', '95']).default(''),
   city: z.string().max(150),
   contract: z.enum(['', 'CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance']),
   q: z.string().max(120),
@@ -79,7 +81,8 @@ export function rank(rows: Offer[], f: Options, roles: string[] = []) {
     const text = fold(j.position + ' ' + j.description);
     if (
       seen.has(key) ||
-      !location.includes(fold(f.city).trim()) ||
+      !matchesZone(j.city, f.zone) ||
+      !matchesCity(j.city, f.city) ||
       !fold(f.q)
         .trim()
         .split(/\s+/)
@@ -124,6 +127,7 @@ export async function discover(f: Options) {
   const rows = data.flatMap((d) => (d.status === 'fulfilled' ? d.value : []));
   const ranked = rank(rows, f, roles);
   return {
+    cities: [...new Set(rows.map((j) => j.city).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr')),
     jobs: ranked.slice((f.page - 1) * 10, f.page * 10),
     total: ranked.length,
     roles,

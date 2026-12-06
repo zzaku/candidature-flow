@@ -151,6 +151,18 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   assert.match(sent.profile, /Assistant administratif Excel/);
   assert.equal(sent.ai, false);
   assert.equal(sent.custom, '');
+  const zone = page.getByLabel('Zone de recherche');
+  await zone.selectOption('idf');
+  const city = page.getByLabel('Ville (facultatif)');
+  assert.ok((await city.locator('option').count()) > 1200);
+  await zone.selectOption('92');
+  await city.selectOption('Courbevoie');
+  await page.locator('.start-search').click();
+  await page.getByText(/Aucune offre avec ces critères/).waitFor();
+  assert.equal(sent.zone, '92');
+  assert.equal(sent.city, 'Courbevoie');
+  await zone.selectOption('idf');
+  assert.equal(await city.inputValue(), '');
   await page.getByLabel('Lever', { exact: true }).uncheck();
   await page.locator('.start-search').click();
   await page.getByText(/Aucune offre avec ces critères/).waitFor();
@@ -266,4 +278,27 @@ test('restauration et fusion sans écraser les saisies', async () => {
   assert.equal(restored.summary, before.summary);
   assert.deepEqual(combine(restored, saved), restored);
   assert.deepEqual(combine(before, saved, ['summary']), { ...before, summary: saved.summary });
+});
+test('Île-de-France, départements et villes', async () => {
+  const { matchesZone, matchesCity } = await import('../shared/geo.ts');
+  for (const [name, code] of Object.entries({
+    'Paris, France': '75',
+    Meaux: '77',
+    Versailles: '78',
+    Massy: '91',
+    Courbevoie: '92',
+    'Saint Denis': '93',
+    Créteil: '94',
+    'Cergy (95)': '95',
+  })) {
+    assert.ok(matchesZone(name, 'idf'));
+    assert.ok(matchesZone(name, code));
+  }
+  assert.ok(matchesZone('Ile-de-France', 'idf'));
+  assert.ok(matchesZone('92100 Boulogne-Billancourt', '92'));
+  assert.ok(matchesZone('London, United Kingdom; Paris, France', 'idf'));
+  assert.ok(!matchesZone('Lyon', 'idf'));
+  assert.ok(!matchesZone('Créteil', '93'));
+  assert.ok(matchesCity('Saint-Denis, France', 'Saint Denis'));
+  assert.ok(!matchesCity('Cormeilles-en-Parisis', 'Paris'));
 });

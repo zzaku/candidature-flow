@@ -1,3 +1,5 @@
+import { towns } from '../shared/communes';
+import { departments, matchesZone } from '../shared/geo';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Application, CandidateProfile } from './types';
 const labels = { lever: 'Lever', greenhouse: 'Greenhouse', smart: 'SmartRecruiters' };
@@ -10,7 +12,14 @@ type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'
   matches: string[];
   local: boolean;
 };
-type Result = { jobs: Job[]; total: number; roles: string[]; failed: string[]; count: number };
+type Result = {
+  cities?: string[];
+  jobs: Job[];
+  total: number;
+  roles: string[];
+  failed: string[];
+  count: number;
+};
 export function Search({
   profile,
   add,
@@ -28,6 +37,12 @@ export function Search({
   pending: boolean;
   aiReady: boolean;
 }) {
+  const [zone, setZone] = useState(() => (matchesZone(profile.city, 'idf') ? 'idf' : ''));
+  const [available, setAvailable] = useState<string[]>([]);
+  const cities =
+    zone === 'idf'
+      ? [...new Set(Object.values(towns).flat())].sort((a, b) => a.localeCompare(b, 'fr'))
+      : (towns[zone] ?? available);
   const [sources, setSources] = useState(all),
     [contract, setContract] = useState(''),
     [city, setCity] = useState(''),
@@ -83,6 +98,7 @@ export function Search({
           sources,
           contract,
           city,
+          zone,
           q,
           custom: sources.length === 1 ? custom : '',
           profile: background,
@@ -95,6 +111,7 @@ export function Search({
       const data: Result = await r.json();
       if (data.failed.length === data.count) throw Error();
       setResult(data);
+      setAvailable(data.cities ?? []);
       setPage(n);
     } catch {
       setNotice('Recherche indisponible. Réessaie ou sélectionne une autre source.');
@@ -130,6 +147,7 @@ export function Search({
     setContract('');
     setQ('');
     setCity('');
+    setZone('');
     setCustom('');
     setResult(null);
     setNotice('');
@@ -201,6 +219,56 @@ export function Search({
                 ? 'Sélectionne au moins une source.'
                 : 'Sélection de sites employeurs · Tous les contrats par défaut'}
             </p>
+            <div className="refine location-choice">
+              <label>
+                Zone de recherche
+                <select
+                  value={zone}
+                  onChange={(e) => {
+                    setZone(e.target.value);
+                    setCity('');
+                  }}
+                >
+                  <option value="">Toutes les zones</option>
+                  <option value="idf">Île-de-France</option>
+                  <optgroup label="Départements franciliens">
+                    {Object.entries(departments).map(([code, name]) => (
+                      <option value={code} key={code}>
+                        {code} · {name}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </label>
+              <label>
+                Ville (facultatif)
+                {zone ? (
+                  <select value={city} onChange={(e) => setCity(e.target.value)}>
+                    <option value="">Toutes les villes</option>
+                    {cities.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <>
+                    <input
+                      list="job-towns"
+                      placeholder="Toutes les villes"
+                      maxLength={150}
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                    />
+                    <datalist id="job-towns">
+                      {available.map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
+                  </>
+                )}
+              </label>
+            </div>
             {aiReady && background && (
               <label className="ai-choice">
                 <input type="checkbox" checked={ai} onChange={(e) => setAi(e.target.checked)} />
@@ -215,7 +283,7 @@ export function Search({
             )}
             <details>
               <summary>
-                Affiner la recherche{contract || city || q || custom ? ' · filtres actifs' : ' (facultatif)'}
+                Affiner la recherche{contract || q || custom ? ' · filtres actifs' : ' (facultatif)'}
               </summary>
               <div className="refine">
                 <label>
@@ -226,15 +294,6 @@ export function Search({
                       <option key={c}>{c}</option>
                     ))}
                   </select>
-                </label>
-                <label>
-                  Ville
-                  <input
-                    maxLength={150}
-                    placeholder="Toutes les villes"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                  />
                 </label>
                 <label>
                   Métier ou compétence

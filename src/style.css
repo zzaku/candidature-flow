@@ -282,3 +282,7 @@ input[type="checkbox"] { accent-color: #4568f1; width: 13px; height: 13px; curso
 .merge-review strong,.merge-review small{display:block;margin-bottom:6px}
 .merge-review small{color:#526484}
 .merge-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:10px;padding:18px}
+.location-choice{grid-template-columns:repeat(2,minmax(0,1fr))}
+.location-choice label{display:grid;gap:6px;min-width:0;font-size:13px;font-weight:600;color:#344568}
+.location-choice input{width:100%;min-width:0;border:1px solid #cdd6e8;border-radius:9px;padding:10px;font-size:14px;color:#263955}
+@media(max-width:480px){.location-choice{grid-template-columns:1fr}}
