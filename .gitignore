@@ -15,3 +15,7 @@ coverage/
 *.docx
 candidate-profile*.json
 local-data/
+profil-candidat*.json
+suivi-candidatures*.json
+*.sqlite*
+sauvegarde-flow*.json

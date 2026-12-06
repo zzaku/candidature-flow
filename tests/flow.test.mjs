@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { PDFDocument } from 'pdf-lib';
+import { chromium } from 'playwright-core';
+import { search, filters } from '../server/jobs.ts';
+import { createLocalLetter } from '../src/lib/letters.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+test('recherche, expiration et pagination', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    title: 'Métier ' + i,
+    absolute_url: 'https://example.org/' + i,
+    location: { name: 'Paris' },
+  }));
+  const f = filters.parse({ source: 'greenhouse', board: 'test', q: 'metier', city: 'paris', page: 2 });
+  const r = search([...rows, rows[0], { ...rows[0], title: 'Métier fermé', validThrough: '2020-01-01' }], f);
+  assert.equal(r.total, 12);
+  assert.equal(r.jobs.length, 2);
+  assert.equal(
+    search(
+      [
+        {
+          text: 'Métier',
+          hostedUrl: 'https://example.org',
+          categories: { location: 'Paris', commitment: 'CDI' },
+        },
+      ],
+      { ...f, page: 1, contract: 'cdi' },
+    ).total,
+    1,
+  );
+});
+test('lettre sans compétence inventée', () => {
+  const l = createLocalLetter(
+    { name: 'Test', summary: '', skills: [] },
+    { position: 'Comptable', company: 'Exemple', description: '' },
+  );
+  assert.match(l, /Comptable/);
+  assert.doesNotMatch(l, /Excel|pharmaceutique/);
+});
+const url = 'http://127.0.0.1:18987';
+const post = (path, data) =>
+  fetch(url + path, {
+    method: 'POST',
+    headers: { origin: url, 'content-type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeout: 55000 }, async (t) => {
+  const dir = mkdtempSync(tmpdir() + '/flow-');
+  let child, browser;
+  async function stop() {
+    if (child && child.exitCode === null && !child.signalCode) {
+      child.kill();
+      await once(child, 'exit');
+    }
+  }
+  t.after(async () => {
+    await browser?.close();
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function start() {
+    child = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
+      env: {
+        ...process.env,
+        PORT: '18987',
+        FLOW_DATA: dir,
+        DOTENV_CONFIG_PATH: dir + '/empty',
+        SMTP_PASS: '',
+        ANTHROPIC_API_KEY: '',
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    await Promise.race([
+      once(child.stdout, 'data'),
+      once(child, 'exit').then(() => {
+        throw Error('API inactive');
+      }),
+    ]);
+  }
+  await start();
+  assert.equal((await fetch(url + '/api/cv', { headers: { origin: 'https://example.org' } })).status, 403);
+  assert.equal((await fetch(url + '/api/cv')).status, 204);
+  const doc = await PDFDocument.create();
+  doc.addPage();
+  const buffer = Buffer.from(await doc.save());
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', (e) => console.error(e.message));
+  await page.goto(url);
+  await page.locator('.top-avatar').click();
+  const input = page.locator('input[type=file]');
+  await page.waitForFunction(() => document.querySelector('input[type=file]')?.disabled === false);
+  const file = { name: 'test.pdf', mimeType: 'application/pdf', buffer };
+  const picker = page.waitForEvent('filechooser');
+  await input.click();
+  await (await picker).setFiles(file);
+  await page.getByText('CV enregistré sur cet appareil.').waitFor();
+  await input.setInputFiles({ ...file, buffer: Buffer.from('%PDF-faux') });
+  await page.getByText(/PDF invalide/).waitFor();
+  await input.setInputFiles({ ...file, buffer: Buffer.alloc(10485761) });
+  await page.getByText(/Le maximum/).waitFor();
+  await stop();
+  await start();
+  await page.reload();
+  await page.locator('.top-avatar').click();
+  await page.locator('.file-selected').waitFor();
+  assert.deepEqual(Buffer.from(await (await fetch(url + '/api/cv')).arrayBuffer()), buffer);
+  const item = {
+    id: randomUUID(),
+    company: 'Test',
+    candidateName: 'Test',
+    to: 'test@example.org',
+    letter: 'Test',
+    body: 'Test',
+    subject: 'Test',
+  };
+  const job = {
+    items: [item, item],
+    start: Date.now(),
+    approved: false,
+    mode: 'simulation',
+    digest: createHash('sha256').update(buffer).digest('hex'),
+  };
+  assert.equal((await post('/api/queue', { ...job, mode: 'smtp' })).status, 403);
+  assert.deepEqual(await (await post('/api/queue', job)).json(), { count: 1 });
+  await sleep(2600);
+  const queue = () => fetch(url + '/api/queue').then((r) => r.json());
+  assert.equal((await queue())[0].state, 'simulé');
+  await post('/api/queue', { ...job, start: Date.now() + 60000 });
+  await post('/api/stop', {});
+  assert.equal((await queue())[0].state, 'annulé');
+  await page.getByText('Retirer le CV').click();
+  await page.getByText('CV supprimé.').waitFor();
+});
+test('Chrome dynamique, refus des consentements et conservation des valeurs', async (t) => {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(
+    '<input name="email"><input name="phone" value="initial"><input type="checkbox" name="consent"><input type="password" name="email"><input style="display:none" name="email">',
+  );
+  await page.evaluate(() => {
+    window.chrome.runtime = { onMessage: { addListener: (fn) => (window.fill = fn) } };
+  });
+  await page.addScriptTag({ path: 'extension/content.js' });
+  const fill = () =>
+    page.evaluate(() =>
+      window.fill(
+        {
+          type: 'CANDIDATURE_FLOW_FILL',
+          profile: { name: 'Test Exemple', email: 'test@example.org', phone: '123' },
+        },
+        {},
+        () => {},
+      ),
+    );
+  await fill();
+  assert.deepEqual(
+    await page
+      .locator('input')
+      .evaluateAll((nodes) => nodes.map((n) => (n.type === 'checkbox' ? n.checked : n.value))),
+    ['test@example.org', 'initial', false, '', ''],
+  );
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<input name="first_name">'));
+  await fill();
+  assert.equal(await page.locator('[name=first_name]').inputValue(), 'Test');
+});
+test('restauration JSON typée', async () => {
+  const { readBackup } = await import('../src/lib/backup.ts');
+  const { defaultProfile } = await import('../src/data.ts');
+  assert.deepEqual(readBackup(JSON.stringify({ version: 1, profile: defaultProfile, applications: [] })), {
+    profile: defaultProfile,
+    applications: [],
+  });
+  assert.throws(() => readBackup('{"name":"Test"}'));
+});

@@ -1,0 +1,35 @@
+import { z } from 'zod';
+const text = z.string().max(50000);
+const profile = z.object({
+  name: text,
+  email: text,
+  phone: text,
+  city: text,
+  headline: text,
+  summary: text,
+  skills: z.array(text),
+  tools: z.array(text),
+  experience: text,
+});
+const application = z.object({
+  id: z.string().uuid(),
+  company: text,
+  position: text,
+  kind: z.enum(['offer', 'spontaneous']),
+  email: text,
+  website: text,
+  offerUrl: text,
+  description: text,
+  contactName: text,
+  notes: text,
+  status: z.enum(['draft', 'ready', 'sent', 'replied', 'rejected', 'to_complete']),
+  letter: text,
+  emailSubject: text,
+  createdAt: text,
+  sentAt: text.optional(),
+});
+export function readBackup(data: string) {
+  const value = JSON.parse(data);
+  if (value.version === 1) return z.object({ profile, applications: z.array(application) }).parse(value);
+  return { profile: profile.parse(value), applications: undefined };
+}
