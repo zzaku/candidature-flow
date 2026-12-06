@@ -25,6 +25,8 @@ const application = z.object({
   status: z.enum(['draft', 'ready', 'sent', 'replied', 'rejected', 'to_complete']),
   letter: text,
   emailSubject: text,
+  emailOptOut: z.boolean().optional(),
+  detectedEmail: text.optional(),
   createdAt: text,
   sentAt: text.optional(),
 });

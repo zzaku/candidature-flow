@@ -21,3 +21,9 @@ server/discovery.ts utilise une liste de dix portails, un cache de cinq minutes 
 La restauration initiale lit local-data/profil-candidat.json via une requête POST de même origine si cette sauvegarde existe. Elle complète les champs vides et réunit les compétences et outils sans doublon une fois par stockage navigateur. Sur une machine partagée, tout navigateur ayant accès à cette application locale peut récupérer la sauvegarde. La retirer du répertoire après migration si nécessaire. Le bouton de comparaison Claude affiche chaque proposition avant application. Seuls les champs sélectionnés changent.
 
 Le sélecteur géographique utilise les communes de la région 11 issues de l’[API Découpage administratif](https://geo.api.gouv.fr/communes?codeRegion=11&fields=nom,codeDepartement) du 6 décembre 2026 (données publiques, Licence Ouverte). Le rapprochement est local. Les homonymes franciliens sans code postal sont conservés pour la région mais exclus du filtre départemental quand le département est ambigu.
+
+## Canaux de candidature
+
+Le navigateur consulte /api/contact pour les liens ATS reconnus. shared/posting.ts reconstruit les URL d’API à partir d’identifiants validés. Les appels n’acceptent pas de redirection. Le cache des contacts est local et temporaire. L’extraction heuristique ignore les adresses ambiguës et ne devine pas de destinataire. Un contact saisi ou retiré manuellement reste prioritaire.
+
+Le parcours web assisté utilise Playwright et Chrome sur la machine du serveur, indépendamment de l’extension. /api/web nécessite une confirmation, une offre reconnue et un PDF local. Les redirections inattendues interrompent le remplissage. Une autorisation par URL et une action explicite sont requises pour toute soumission automatique. La table web_attempts interdit une deuxième tentative automatique sur la même référence. Le suivi manuel et les envois web sont distincts de la file SMTP.

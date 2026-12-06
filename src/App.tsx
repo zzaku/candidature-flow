@@ -1,3 +1,5 @@
+import { validEmail, recruitmentEmail, siteUrl } from '../shared/contact';
+import { posting } from '../shared/posting';
 import { combine, display, fields, keys, type FieldKey } from './lib/profile';
 import { readBackup } from './lib/backup';
 import { Search } from './Search';
@@ -12,7 +14,7 @@ type Notice = { type: 'success' | 'error' | 'info'; text: string } | null;
 
 const statusLabels: Record<ApplicationStatus, string> = {
   draft: 'À préparer',
-  ready: 'Prête à envoyer',
+  ready: 'Lettre prête',
   sent: 'Envoyée',
   to_complete: 'À compléter sur le site',
   replied: 'Réponse reçue',
@@ -508,6 +510,10 @@ function App() {
       setNotice({ type: 'error', text: 'Indique au moins le nom de l’entreprise.' });
       return;
     }
+    if (formApplication.kind === 'spontaneous' && !validEmail(formApplication.email)) {
+      setNotice({ type: 'error', text: 'Ajoute une adresse de recrutement valide.' });
+      return;
+    }
     const exists = applications.some((item) => item.id === formApplication.id);
     setApplications((current) =>
       exists
@@ -571,7 +577,7 @@ function App() {
 
   async function generateSelected(): Promise<void> {
     const targets = selectedApplications.length
-      ? selectedApplications
+      ? selectedApplications.filter((a) => !a.sentAt && !['sent', 'replied', 'rejected'].includes(a.status))
       : applications.filter((item) => item.status === 'draft');
     if (!targets.length) {
       setNotice({ type: 'info', text: 'Sélectionne des candidatures à préparer ou ajoute une entreprise.' });
@@ -587,12 +593,14 @@ function App() {
       completed += batch.length;
       setNotice({ type: 'info', text: `Préparation des lettres : ${completed}/${targets.length}…` });
     }
-    const resultMap = new Map(results.map((item) => [item.id, item]));
-    setApplications((current) => current.map((item) => resultMap.get(item.id) ?? item));
+    const resultMap = new Map(
+      results.map(({ id, letter, emailSubject, status }) => [id, { letter, emailSubject, status }]),
+    );
+    setApplications((current) => current.map((item) => ({ ...item, ...resultMap.get(item.id) })));
     setAiGenerating(false);
     setSelectedIds([]);
     setNotice({ type: 'success', text: `${results.length} lettre(s) préparée(s). Relis-les avant envoi.` });
-    if (results.length === 1) setActiveApplication(results[0]);
+    if (results.length === 1) setActiveApplication({ ...targets[0], ...resultMap.get(targets[0].id) });
     setView('applications');
   }
 
@@ -649,25 +657,229 @@ function App() {
       return changed ? next : current;
     });
   }, [queue]);
-  async function sendSelected(real: boolean) {
-    if (!cvFile) {
-      setView('profile');
-      setCvInfo('Ajoute ton CV avant de préparer une campagne.');
+  type Contact = { email: string; apply: string; closed: boolean; auto?: boolean; failed?: boolean };
+  const [contacts, setContacts] = useState<Record<string, Contact>>({});
+  const [webBusy, setWebBusy] = useState('');
+  const [webInfo, setWebInfo] = useState<Record<string, string>>({});
+  const links = JSON.stringify([
+    ...new Set(
+      applications
+        .filter((i) => !i.sentAt && i.status !== 'sent' && posting(i.offerUrl))
+        .map((i) => i.offerUrl),
+    ),
+  ]);
+  useEffect(() => {
+    let cancel = false;
+    const urls: string[] = JSON.parse(links);
+    async function work() {
+      while (!cancel && urls.length) {
+        const link = urls.shift()!;
+        if (contacts[link]) continue;
+        let info: Contact;
+        try {
+          const r = await fetch('/api/contact', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ link }),
+          });
+          if (!r.ok) throw Error();
+          info = await r.json();
+        } catch {
+          info = { email: '', apply: '', closed: false, failed: true };
+        }
+        if (cancel) return;
+        setContacts((c) => ({ ...c, [link]: info }));
+      }
+    }
+    for (let i = 0; i < 3; i++) void work();
+    return () => {
+      cancel = true;
+    };
+  }, [links]);
+  useEffect(() => {
+    const enrich = (a: Application) => {
+      if (a.email || a.sentAt || a.emailOptOut) return a;
+      const email = contacts[a.offerUrl]?.email || recruitmentEmail(a.description);
+      return email && email.toLowerCase() !== profile.email.trim().toLowerCase()
+        ? { ...a, email, detectedEmail: email }
+        : a;
+    };
+    setApplications((current) => {
+      const next = current.map(enrich);
+      return next.some((v, i) => v !== current[i]) ? next : current;
+    });
+    setActiveApplication((a) => (a ? enrich(a) : a));
+  }, [contacts, links, profile.email, applications.length]);
+  const pendingMail = (a: Application) =>
+    queue.find(
+      (q) =>
+        q.application === a.id &&
+        q.mode === 'smtp' &&
+        ['attente', 'en cours', 'incertain', 'envoyé'].includes(q.state),
+    );
+  const ready = (a: Application) =>
+    !pendingMail(a) &&
+    a.status === 'ready' &&
+    !!a.letter.trim() &&
+    !a.sentAt &&
+    !contacts[a.offerUrl]?.closed;
+  const byMail = (a: Application) => ready(a) && validEmail(a.email);
+  const mailTargets = selectedApplications.filter(byMail);
+  const sites = selectedApplications.filter((a) => ready(a) && !validEmail(a.email) && siteUrl(a));
+  async function applyWeb(a: Application, auto = false) {
+    const info = contacts[a.offerUrl];
+    const link = info?.apply || siteUrl(a);
+    if (!link) return;
+    if (!posting(link) || !ready(a) || !cvFile || !profile.name.trim() || !profile.email) {
+      window.open(link, '_blank', 'noopener,noreferrer');
       return;
     }
-    const targets = selectedApplications.filter(
-      (i) => i.status === 'ready' && i.email && i.letter && !i.sentAt,
-    );
     if (
-      !targets.length ||
-      targets.length !== selectedApplications.length ||
-      targets.length > 50 ||
-      !profile.name.trim()
-    ) {
-      setNotice({
-        type: 'error',
-        text: 'Vérifie ton nom et sélectionne 1 à 50 candidatures prêtes, non envoyées, avec adresse et lettre.',
+      !confirm(
+        (auto
+          ? 'Activer la soumission automatique pour cette candidature uniquement ?'
+          : 'Ouvrir Chrome et préremplir sans soumettre ?') +
+          '\n' +
+          a.company +
+          ' — ' +
+          a.position +
+          '\n' +
+          new URL(link).hostname +
+          '\nLe site pourra recevoir tes coordonnées, ton CV et ta lettre dès le préremplissage.',
+      )
+    )
+      return;
+    setWebBusy(a.id);
+    setWebInfo((c) => ({ ...c, [a.id]: 'Ouverture de Chrome…' }));
+    try {
+      const r = await fetch('/api/web', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile, letter: a.letter, url: link, approved: true, auto }),
       });
+      if (!r.ok) throw Error();
+      const result = await r.json();
+      if (result.confirmed) updateApplication(a.id, { status: 'sent', sentAt: new Date().toISOString() });
+      setWebInfo((c) => ({ ...c, [a.id]: result.message }));
+    } catch {
+      setWebInfo((c) => ({ ...c, [a.id]: 'Ouverture assistée indisponible. Utilise le lien direct.' }));
+    } finally {
+      setWebBusy('');
+    }
+  }
+  function actions(a: Application, detail = false) {
+    const link = siteUrl(a);
+    const info = contacts[a.offerUrl];
+    const assisted = ready(a) && posting(link) && cvFile && profile.name.trim() && profile.email;
+    if (a.sentAt || ['sent', 'replied', 'rejected'].includes(a.status)) return null;
+    const pending = pendingMail(a);
+    if (pending) return <small>E-mail · {pending.state}</small>;
+    if (info?.closed) return <small>Offre indisponible · vérifie le site</small>;
+    return (
+      <div className="send-actions">
+        {byMail(a) && (
+          <button
+            className="button button-primary"
+            disabled={sending}
+            onClick={() => sendSelected(true, [a])}
+          >
+            Envoyer par e-mail
+          </button>
+        )}
+        {link && (
+          <button className="button button-soft" disabled={!!webBusy} onClick={() => applyWeb(a)}>
+            {webBusy === a.id ? 'Ouverture…' : assisted ? 'Postuler sur le site' : 'Ouvrir le site'}
+          </button>
+        )}
+        {!link && !validEmail(a.email) && (
+          <button className="button button-outline" onClick={() => setActiveApplication(a)}>
+            Ajouter un contact
+          </button>
+        )}
+        {detail && assisted && info?.auto && (
+          <button className="button button-primary" disabled={!!webBusy} onClick={() => applyWeb(a, true)}>
+            Autoriser l’envoi automatique sur ce site
+          </button>
+        )}
+        {webInfo[a.id] && !webBusy && (
+          <button
+            className="button button-outline"
+            onClick={() => {
+              if (!confirm('As-tu bien reçu la confirmation de dépôt sur le site de ' + a.company + ' ?'))
+                return;
+              updateApplication(a.id, { status: 'sent', sentAt: new Date().toISOString() });
+              setSelectedIds((ids) => ids.filter((id) => id !== a.id));
+              if (detail) setActiveApplication(sites.find((i) => i.id !== a.id) ?? null);
+            }}
+          >
+            Confirmer le dépôt sur le site
+          </button>
+        )}
+        {detail && link && (
+          <a href={info?.apply || link} target="_blank" rel="noreferrer">
+            Lien direct vers le site
+          </a>
+        )}
+        {webInfo[a.id] && (
+          <small role="status">
+            {webInfo[a.id]}{' '}
+            {link && (
+              <a target="_blank" rel="noreferrer" href={info?.apply || link}>
+                Lien direct
+              </a>
+            )}
+          </small>
+        )}
+        {detail && link && !validEmail(a.email) && (
+          <small>
+            {info?.failed
+              ? 'Adresse non vérifiée.'
+              : posting(link) && !info
+                ? 'Vérification du contact…'
+                : 'Aucune adresse de recrutement trouvée.'}{' '}
+            {assisted
+              ? 'Chrome tentera de remplir les champs et de joindre tes PDF. Vérifie puis valide sur le site.'
+              : 'Le lien ouvre le site sans envoyer de candidature.'}
+          </small>
+        )}
+        {detail && a.detectedEmail === a.email && a.email && (
+          <small>Adresse trouvée dans l’annonce · vérifie le destinataire.</small>
+        )}
+        {detail && a.kind === 'offer' && validEmail(a.email) && (
+          <button
+            className="button button-outline"
+            onClick={() => {
+              setActiveApplication(null);
+              setFormApplication({
+                ...newApplication(),
+                kind: 'spontaneous',
+                company: a.company,
+                email: a.email,
+                website: a.website,
+              });
+            }}
+          >
+            Préparer une candidature spontanée par e-mail
+          </button>
+        )}
+      </div>
+    );
+  }
+  async function sendSelected(real: boolean, targets = mailTargets) {
+    const problem = !cvFile
+      ? 'Ajoute ton CV PDF dans Mon profil.'
+      : !profile.name.trim()
+        ? 'Renseigne ton nom dans Mon profil.'
+        : real && !config.smtpReady
+          ? 'Configure la messagerie SMTP.'
+          : targets.length > 50
+            ? 'Sélectionne au maximum 50 e-mails.'
+            : !targets.length
+              ? 'Aucun dossier prêt avec une adresse de recrutement.'
+              : null;
+    if (problem || !cvFile) {
+      setActiveApplication(null);
+      setNotice({ type: 'error', text: problem || 'CV manquant.' });
       return;
     }
     if (
@@ -680,6 +892,7 @@ function App() {
       )
     )
       return;
+    setActiveApplication(null);
     setSending(true);
     try {
       const digest = Array.from(
@@ -689,7 +902,7 @@ function App() {
         .join('');
       const items = targets.map((t) => ({
         id: t.id,
-        to: t.email,
+        to: t.email.trim(),
         company: t.company,
         subject: t.emailSubject || makeEmailSubject(t),
         candidateName: profile.name,
@@ -721,7 +934,7 @@ function App() {
         type: 'success',
         text: data.count + ' en attente · ' + (items.length - data.count) + ' doublon(s) ignoré(s).',
       });
-      setSelectedIds([]);
+      setSelectedIds((ids) => ids.filter((id) => !targets.some((t) => t.id === id)));
     } catch (e) {
       setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Campagne impossible.' });
     } finally {
@@ -739,7 +952,23 @@ function App() {
       setNotice({ type: 'error', text: 'Génère d’abord une lettre pour cette candidature.' });
       return;
     }
-    downloadText(`Lettre_${safeFilename(application.company)}.txt`, application.letter);
+    void fetch('/api/letter.pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: profile.name, letter: application.letter }),
+    })
+      .then(async (r) => {
+        if (!r.ok) throw Error();
+        const url = URL.createObjectURL(await r.blob());
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Lettre_' + safeFilename(application.company) + '.pdf';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      })
+      .catch(() => {
+        downloadText('Lettre_' + safeFilename(application.company) + '.txt', application.letter);
+      });
   }
 
   function updateProfile<K extends keyof CandidateProfile>(field: K, value: CandidateProfile[K]): void {
@@ -1032,7 +1261,7 @@ function App() {
                   tone="blue"
                 />
                 <StatCard
-                  label="Prêtes à envoyer"
+                  label="Lettres prêtes"
                   value={String(readyCount).padStart(2, '0')}
                   detail="Lettres générées et à relire"
                   icon="file"
@@ -1167,7 +1396,7 @@ function App() {
                 <select value={filter} onChange={(event) => setFilter(event.target.value)}>
                   <option value="all">Tous les statuts</option>
                   <option value="draft">À préparer</option>
-                  <option value="ready">Prêtes à envoyer</option>
+                  <option value="ready">Lettres prêtes</option>
                   <option value="sent">Envoyées</option>
                   <option value="to_complete">À compléter sur le site</option>
                   <option value="replied">Réponse reçue</option>
@@ -1208,36 +1437,55 @@ function App() {
                 <div className="bulk-toolbar">
                   <div>
                     <strong>{selectedIds.length} sélectionnée(s)</strong>
-                    <span>Prépare les lettres ou envoie les candidatures prêtes.</span>
+                    <span>
+                      {mailTargets.length} par e-mail · {sites.length} sur site ·{' '}
+                      {selectedApplications.length - mailTargets.length - sites.length} autres
+                    </span>
+                    {sites.length > 0 && (
+                      <span>Sans e-mail publié, utilise « Postuler sur le site » pour chaque dossier.</span>
+                    )}
                   </div>
                   <div className="bulk-actions">
                     <button className="button button-soft" onClick={generateSelected} disabled={aiGenerating}>
                       <Icon name="spark" />
                       {aiGenerating ? 'Génération…' : 'Générer les lettres'}
                     </button>
-                    <button
-                      className="button button-primary"
-                      onClick={() => sendSelected(false)}
-                      disabled={sending}
-                    >
-                      Simuler
-                    </button>
-                    <label>
-                      Départ
-                      <input
-                        type="datetime-local"
-                        value={schedule}
-                        onChange={(e) => setSchedule(e.target.value)}
-                      />
-                    </label>
-                    <button
-                      className="button button-primary"
-                      onClick={() => sendSelected(true)}
-                      disabled={sending}
-                    >
-                      <Icon name="mail" />
-                      {sending ? 'Envoi…' : 'Activer SMTP'}
-                    </button>
+                    {sites.length > 0 && (
+                      <button
+                        className="button button-primary"
+                        onClick={() => setActiveApplication(sites[0])}
+                      >
+                        Voir le premier dossier sur site
+                      </button>
+                    )}
+                    {mailTargets.length > 0 && (
+                      <>
+                        {' '}
+                        <button
+                          className="button button-primary"
+                          onClick={() => sendSelected(false)}
+                          disabled={sending}
+                        >
+                          Simuler les e-mails
+                        </button>
+                        <label>
+                          Départ
+                          <input
+                            type="datetime-local"
+                            value={schedule}
+                            onChange={(e) => setSchedule(e.target.value)}
+                          />
+                        </label>
+                        <button
+                          className="button button-primary"
+                          onClick={() => sendSelected(true)}
+                          disabled={sending}
+                        >
+                          <Icon name="mail" />
+                          {sending ? 'Envoi…' : 'Envoyer par e-mail (' + mailTargets.length + ')'}
+                        </button>
+                      </>
+                    )}
                     <button className="icon-button danger" onClick={deleteSelected} aria-label="Supprimer">
                       <Icon name="trash" />
                     </button>
@@ -1284,6 +1532,7 @@ function App() {
                                 <small>{item.position || 'Poste à définir'}</small>
                               </span>
                             </button>
+                            {actions(item)}
                           </td>
                           <td>
                             <span className="type-label">
@@ -1753,11 +2002,7 @@ function App() {
             generating={aiGenerating}
             onExport={() => exportLetter(activeApplication)}
             onOpenMail={() => openMailDraft(activeApplication)}
-            onOpenSite={() => {
-              const url = activeApplication.offerUrl || activeApplication.website;
-              if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
-              else setNotice({ type: 'error', text: 'Ajoute l’URL du formulaire de candidature.' });
-            }}
+            channelActions={actions(activeApplication, true)}
           />
         </Modal>
       )}
@@ -1904,12 +2149,14 @@ function ApplicationForm({
           >
             Répondre à une offre
           </button>
-          <button
-            className={application.kind === 'spontaneous' ? 'selected' : ''}
-            onClick={() => onChange({ kind: 'spontaneous' })}
-          >
-            Candidature spontanée
-          </button>
+          {validEmail(application.email) && (
+            <button
+              className={application.kind === 'spontaneous' ? 'selected' : ''}
+              onClick={() => onChange({ kind: 'spontaneous' })}
+            >
+              Candidature spontanée par e-mail
+            </button>
+          )}
         </div>
       </div>
       <div className="form-grid">
@@ -1928,7 +2175,9 @@ function ApplicationForm({
         <Field
           label="E-mail de recrutement"
           value={application.email}
-          onChange={(value) => onChange({ email: value })}
+          onChange={(value) =>
+            onChange({ email: value, kind: validEmail(value) ? application.kind : 'offer' })
+          }
           placeholder="recrutement@entreprise.fr"
         />
         <Field
@@ -1984,7 +2233,7 @@ function ApplicationDetail({
   generating,
   onExport,
   onOpenMail,
-  onOpenSite,
+  channelActions,
 }: {
   application: Application;
   onUpdate: (patch: Partial<Application>) => void;
@@ -1992,7 +2241,7 @@ function ApplicationDetail({
   generating: boolean;
   onExport: () => void;
   onOpenMail: () => void;
-  onOpenSite: () => void;
+  channelActions: ReactNode;
 }) {
   return (
     <div className="detail-content">
@@ -2020,12 +2269,17 @@ function ApplicationDetail({
               <Field
                 label="E-mail destinataire"
                 value={application.email}
-                onChange={(value) => onUpdate({ email: value })}
+                onChange={(value) => onUpdate({ email: value, emailOptOut: true, detectedEmail: undefined })}
               />
               <Field
                 label="Lien de candidature"
                 value={application.offerUrl}
-                onChange={(value) => onUpdate({ offerUrl: value })}
+                onChange={(value) =>
+                  onUpdate({
+                    offerUrl: value,
+                    ...(application.detectedEmail ? { email: '', detectedEmail: undefined } : {}),
+                  })
+                }
               />
               <Field
                 label="Site entreprise"
@@ -2056,14 +2310,23 @@ function ApplicationDetail({
               </button>
               <button className="button button-outline" onClick={onExport} disabled={!application.letter}>
                 <Icon name="download" />
-                Exporter le texte
+                Télécharger la lettre PDF
               </button>
             </div>
             <textarea
               className="letter-editor"
               rows={18}
               value={application.letter}
-              onChange={(event) => onUpdate({ letter: event.target.value, status: 'ready' })}
+              onChange={(event) =>
+                onUpdate({
+                  letter: event.target.value,
+                  status: application.sentAt
+                    ? application.status
+                    : event.target.value.trim()
+                      ? 'ready'
+                      : 'draft',
+                })
+              }
               placeholder="La lettre personnalisée apparaîtra ici. Tu peux ensuite la modifier directement."
             />
             <small className="field-hint">
@@ -2074,21 +2337,13 @@ function ApplicationDetail({
         </div>
         <aside className="detail-sidebar">
           <div className="detail-side-card">
-            <h4>Préparer l’envoi</h4>
-            <div className="detail-side-actions">
-              <button className="button button-primary block" onClick={onOpenMail}>
-                <Icon name="mail" />
-                Ouvrir dans ma messagerie
+            <h4>Postuler</h4>
+            {channelActions}
+            {validEmail(application.email) && (
+              <button className="button button-outline block" onClick={onOpenMail}>
+                Ouvrir un brouillon sans pièces jointes
               </button>
-              <button className="button button-outline block" onClick={onOpenSite}>
-                <Icon name="external" />
-                Ouvrir le formulaire
-              </button>
-            </div>
-            <p>
-              Le brouillon e-mail s’ouvre dans ta messagerie. Ajoute les pièces jointes avant l’envoi, sauf si
-              l’envoi SMTP est configuré.
-            </p>
+            )}
           </div>
           <div className="detail-side-card">
             <h4>Suivi de candidature</h4>
@@ -2096,7 +2351,15 @@ function ApplicationDetail({
             <select
               className="full-select"
               value={application.status}
-              onChange={(event) => onUpdate({ status: event.target.value as ApplicationStatus })}
+              onChange={(event) =>
+                onUpdate({
+                  status: event.target.value as ApplicationStatus,
+                  sentAt:
+                    event.target.value === 'sent'
+                      ? application.sentAt || new Date().toISOString()
+                      : application.sentAt,
+                })
+              }
             >
               {Object.entries(statusLabels).map(([value, label]) => (
                 <option key={value} value={value}>

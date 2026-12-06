@@ -178,6 +178,65 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   await page.getByText('Profil complété et enregistré.').waitFor();
   await page.getByRole('button', { name: 'Annuler la fusion' }).click();
   await page.getByText('Modification annulée.').waitFor();
+  const mixed = await browser.newPage({ viewport: { width: 662, height: 775 } });
+  mixed.setDefaultTimeout(6500);
+  const dossier = {
+    id: randomUUID(),
+    company: 'Exemple',
+    position: 'Test',
+    email: '',
+    website: '',
+    offerUrl: 'https://jobs.smartrecruiters.com/Test/123',
+    kind: 'offer',
+    status: 'ready',
+    description: '',
+    letter: 'Lettre prête',
+    createdAt: new Date().toISOString(),
+    emailSubject: 'Test',
+    notes: '',
+    contactName: '',
+  };
+  await mixed.addInitScript(
+    ({ dossier, second, profile }) => {
+      localStorage.setItem('candidature-flow.profile.v1', JSON.stringify(profile));
+      localStorage.setItem('candidature-flow.applications.v1', JSON.stringify([dossier, second]));
+    },
+    {
+      dossier,
+      second: {
+        ...dossier,
+        id: randomUUID(),
+        company: 'Autre',
+        offerUrl: '',
+        description: 'Envoyez votre CV à recrutement@example.org',
+      },
+      profile: { ...defaultProfile, name: 'Test Exemple', email: 'test@example.org' },
+    },
+  );
+  await mixed.route('**/api/contact', (r) => r.fulfill({ json: { email: '', apply: '', closed: false } }));
+  let simulated;
+  await mixed.route('**/api/queue', (r) => {
+    if (r.request().method() === 'GET') return r.fulfill({ json: [] });
+    simulated = r.request().postDataJSON();
+    return r.fulfill({ json: { count: 1 } });
+  });
+  await mixed.goto(url);
+  await mixed.locator('.mobile-menu').click();
+  await mixed.getByRole('button', { name: /Mes candidatures/ }).click();
+  await mixed.getByRole('button', { name: 'Postuler sur le site' }).waitFor();
+  await mixed.locator('thead input').check();
+  await mixed.getByText(/1 par e-mail · 1 sur site/).waitFor();
+  await mixed.getByText('Simuler les e-mails').click();
+  await mixed.getByText(/1 en attente/).waitFor();
+  assert.equal(simulated.mode, 'simulation');
+  assert.deepEqual(
+    simulated.items.map((i) => i.to),
+    ['recrutement@example.org'],
+  );
+  assert.equal(await mixed.getByText('Simuler les e-mails').count(), 0);
+  await mixed.locator('.company-cell').first().click();
+  assert.equal(await mixed.getByText(/Préparer une candidature spontanée/).count(), 0);
+  await mixed.close();
   await page.getByText('Retirer le CV').click();
   await page.getByText('CV supprimé.').waitFor();
 });

@@ -1,3 +1,5 @@
+import { allowed, openWeb } from './web.js';
+import { lookup } from './contact.js';
 import { discover, preferences } from './discovery.js';
 import { installQueue } from './queue.js';
 import { filters, sources, search } from './jobs.js';
@@ -153,6 +155,78 @@ app.get('/api/config', (_req, res) => {
     aiReady: Boolean(process.env.ANTHROPIC_API_KEY),
     smtpReady: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
   });
+});
+
+app.post('/api/letter.pdf', async (req, res, next) => {
+  const input = z
+    .object({ name: z.string().max(120), letter: z.string().trim().min(1).max(12000) })
+    .safeParse(req.body);
+  if (!input.success) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    res.attachment('Lettre.pdf').send(await renderLetterPdf(input.data.letter, input.data.name));
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.post('/api/web', async (req, res) => {
+  const parsed = z
+    .object({
+      profile: candidateSchema,
+      letter: z.string().trim().min(1).max(12000),
+      url: z.string().url(),
+      approved: z.literal(true),
+      auto: z.boolean(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    const { profile, letter, url, auto } = parsed.data;
+    const row = db.prepare('SELECT pdf FROM cv').get();
+    if (!row) {
+      res.sendStatus(409);
+      return;
+    }
+    const info = await lookup(url);
+    if (info.closed) {
+      res.sendStatus(410);
+      return;
+    }
+    res.json(
+      await openWeb(
+        {
+          uuid: info.uuid,
+          url,
+          profile,
+          letter,
+          cv: Buffer.from(row.pdf as Uint8Array),
+          cover: await renderLetterPdf(letter, profile.name),
+        },
+        auto,
+      ),
+    );
+  } catch {
+    res.sendStatus(422);
+  }
+});
+
+app.post('/api/contact', async (req, res) => {
+  if (typeof req.body.link !== 'string' || req.body.link.length > 2000) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    const result = await lookup(req.body.link);
+    res.json({ ...result, auto: allowed(result.apply || req.body.link) });
+  } catch {
+    res.sendStatus(502);
+  }
 });
 
 app.post('/api/discover', async (req, res, next) => {

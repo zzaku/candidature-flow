@@ -19,7 +19,7 @@ Ouvrir http://127.0.0.1:5173. Express écoute sur 127.0.0.1:8787. Pour servir le
 2. Dans Recherche, cliquer sur Voir les offres sans rien saisir ou importer directement le CV PDF. La recherche combine trois sources sur dix portails employeurs prédéfinis. Le texte du CV et le profil servent au classement local. Affiner avec Claude transmet le parcours et le texte extrait pour suggérer des métiers. Les filtres de contrat, ville et métier sont facultatifs. Ouvrir le lien d’origine pour vérifier sa disponibilité et ajouter les annonces au suivi. Une adresse de contact autorisée doit être renseignée pour SMTP.
 3. Pour les démarches spontanées, ajouter un dossier ou coller un CSV dans Mes candidatures avec les colonnes Entreprise, Poste, Email, Site, Type, Description et URL. Utiliser le type spontanée.
 4. Générer et relire les lettres. Sans Claude disponible, un modèle local reprend le profil. La génération distante transmet le profil professionnel, les notes et la cible. Ne pas y mettre de secrets.
-5. Sélectionner des dossiers prêts et cliquer sur Simuler. La simulation produit la lettre PDF sans contacter SMTP. Pour une campagne réelle uniquement, choisir la date locale puis Activer SMTP et confirmer les destinataires. Le serveur doit fonctionner au départ prévu. Une tâche échue reprend au démarrage. Arrêter les tâches en attente avant de modifier ou supprimer les dossiers associés. Un transfert commencé peut aboutir.
+5. Sélectionner des dossiers prêts et cliquer sur Simuler les e-mails. La simulation produit la lettre PDF sans contacter SMTP. Pour une campagne réelle uniquement, choisir la date locale puis Envoyer par e-mail et confirmer les destinataires. Le serveur doit fonctionner au départ prévu. Une tâche échue reprend au démarrage. Arrêter les tâches en attente avant de modifier ou supprimer les dossiers associés. Un transfert commencé peut aboutir.
 6. Dans chrome://extensions, activer le mode développeur puis charger le dossier extension décompressé. Importer le profil exporté, choisir les pièces uniquement sur un site de confiance et relancer le préremplissage à chaque étape. Vérifier les champs et soumettre manuellement.
 
 ## Configuration
@@ -42,3 +42,12 @@ npm audit
 ```
 
 Les tests utilisent des données fictives, une base temporaire et Chrome sans interface. Ils ne testent ni le panneau Finder natif ni la délivrabilité réelle. Voir [architecture](docs/ARCHITECTURE.md) et [travaux restants](docs/ROADMAP.md).
+
+
+## Envoyer une lettre prête
+
+Dans Mes candidatures, chaque ligne indique les actions disponibles. Les adresses identifiables dans le texte ou dans les annonces publiques SmartRecruiters, Greenhouse et Lever sont proposées automatiquement. Vérifier le destinataire avant confirmation. Les dossiers sans adresse ne bloquent pas le groupe e-mail. Une candidature spontanée se prépare dans le détail d’un dossier avec adresse.
+
+Sur une annonce compatible, Postuler sur le site propose d’ouvrir une fenêtre Chrome distincte et de transmettre les coordonnées, le CV et la lettre PDF. Le site peut recevoir les pièces dès le préremplissage. Les formulaires non reconnus, contrôles de sécurité et questions manquantes sont à traiter manuellement. Le lien direct et le téléchargement de lettre restent disponibles. Après confirmation du recruteur, utiliser Confirmer le dépôt sur le site.
+
+La soumission automatique est désactivée par défaut. Réserver AUTHORIZED_APPLICATION_URLS aux URL exactes autorisées par le recruteur et le portail. Une activation explicite par dossier reste requise. Seuls les formulaires simples reconnus sans ambiguïté sont éligibles. Une tentative automatique sans accusé de réception doit être vérifiée manuellement.

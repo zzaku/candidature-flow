@@ -27,6 +27,8 @@ export interface Application {
   status: ApplicationStatus;
   letter: string;
   emailSubject: string;
+  emailOptOut?: boolean;
+  detectedEmail?: string;
   createdAt: string;
   sentAt?: string;
 }
