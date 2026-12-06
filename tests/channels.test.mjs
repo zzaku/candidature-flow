@@ -58,3 +58,77 @@ test('formulaire fictif Chrome, pièces et arrêt sur consentement', async (t) =
   assert.equal(await canSubmit(page, url), false);
   assert.equal(await page.locator('[name=consent]').isChecked(), false);
 });
+
+test('étapes successives, rendu différé et arrêt sur contrôle sans dépôt', async (t) => {
+  const { advance } = await import('../server/web.ts');
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const url = 'https://jobs.smartrecruiters.com/Test/123';
+  await page.route('**/*', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<button id="start">Postuler</button>
+ <script>document.querySelector('#start').onclick=()=>{
+ document.body.innerHTML='<form><input formcontrolname="firstName"><input name="lastName"><button type="button">Continuer</button></form>';
+ document.querySelector('button').onclick=()=>{
+ document.body.innerHTML='<form method="post"><input type="email" name="email"><input type="email" name="confirmEmail"><input hidden type="file" name="resume"><button type="submit">Envoyer ma candidature</button></form>';
+ setTimeout(()=>document.querySelector('form').insertAdjacentHTML('afterbegin','<textarea name="coverLetter"></textarea>'),150);
+ }
+ }</script>`,
+    }),
+  );
+  await page.goto(url);
+  const packet = {
+    url,
+    profile: { name: 'Camille Exemple', email: 'test@example.org' },
+    cv: Buffer.from('pdf'),
+    cover: Buffer.from('pdf'),
+    letter: 'Lettre test',
+  };
+  const result = await advance(page, packet);
+  assert.equal(result.total, 6);
+  assert.equal(await page.locator('textarea').inputValue(), 'Lettre test');
+  assert.equal(await page.locator('input[name=confirmEmail]').inputValue(), 'test@example.org');
+  assert.equal(await page.locator('input[type=file]').evaluate((e) => e.files.length), 1);
+  await page.setContent(
+    '<form><div class="captcha"></div><input name="email"><button type="button">Suivant</button></form>',
+  );
+  assert.match((await advance(page, packet)).message, /sécurité/);
+  assert.equal(await page.locator('input').inputValue(), '');
+  await page.setContent(
+    '<input name="email"><input type="checkbox" name="consent"><button type="button" onclick="this.remove()">Continuer</button>',
+  );
+  assert.match((await advance(page, packet)).message, /validation/);
+  assert.equal(await page.locator('button').count(), 1);
+});
+test('spontanées filtrées et dédupliquées, adresse valide obligatoire', async () => {
+  const { spontaneous } = await import('../server/spontaneous.ts');
+  const f = { zone: 'idf', city: '', q: '', near: '', profile: 'administratif' };
+  const row = {
+    company: 'Test',
+    city: 'Paris',
+    email: 'jobs@example.org',
+    description: 'Administratif',
+    website: 'https://example.org',
+  };
+  assert.equal(
+    spontaneous(f, [
+      row,
+      row,
+      { ...row, email: 'non valide' },
+      { ...row, city: 'Lyon', email: 'other@example.org' },
+    ]).length,
+    1,
+  );
+  assert.ok(spontaneous(f).length > 1);
+});
+test('les annonces classiques et les refus de candidatures spontanées sont exclus', async () => {
+  const { invitedEmail } = await import('../server/spontaneous.ts');
+  assert.equal(invitedEmail('Poste ouvert : recrutement@example.org'), '');
+  assert.equal(invitedEmail('Nous ne prenons pas de candidatures spontanées : recrutement@example.org'), '');
+  assert.equal(
+    invitedEmail('Candidatures spontanées : envoyer votre CV à recrutement@example.org'),
+    'recrutement@example.org',
+  );
+});

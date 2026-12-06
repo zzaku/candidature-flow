@@ -17,3 +17,8 @@
 - Campagnes sur sélection validée, sans prospection automatique de nouvelles cibles. Ajouter des règles sauvegardées, un aperçu des exclusions et des tests SMTP sur serveur factice. Les montants affichés sont estimatifs.
 - Extension sur action utilisateur, pièces jointes et reconnaissance de champs. Restent les adaptateurs ATS spécialisés, un appairage local, la remontée des confirmations et les soumissions limitées aux sites autorisés.
 - Sauvegarde du navigateur disponible. Automatiser la restauration SQLite hors ligne avec neutralisation des anciennes tâches. Le calendrier propose J+7 sans relance automatique.
+
+## Recette du 7 décembre 2026
+
+- Lots de formulaires et candidatures spontanées intégrés. Tester régulièrement les parcours publics autorisés sur des environnements de démonstration fournis par les employeurs. Le refus HTTP 403 observé sur SmartRecruiters interdit de conclure au bon fonctionnement de ce formulaire réel.
+- Étendre et revalider le répertoire de contacts publiés. Surveiller les changements de consignes. L’absence d’adresse publique ne doit jamais conduire à en deviner une.

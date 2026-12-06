@@ -51,3 +51,11 @@ Dans Mes candidatures, chaque ligne indique les actions disponibles. Les adresse
 Sur une annonce compatible, Postuler sur le site propose d’ouvrir une fenêtre Chrome distincte et de transmettre les coordonnées, le CV et la lettre PDF. Le site peut recevoir les pièces dès le préremplissage. Les formulaires non reconnus, contrôles de sécurité et questions manquantes sont à traiter manuellement. Le lien direct et le téléchargement de lettre restent disponibles. Après confirmation du recruteur, utiliser Confirmer le dépôt sur le site.
 
 La soumission automatique est désactivée par défaut. Réserver AUTHORIZED_APPLICATION_URLS aux URL exactes autorisées par le recruteur et le portail. Une activation explicite par dossier reste requise. Seuls les formulaires simples reconnus sans ambiguïté sont éligibles. Une tentative automatique sans accusé de réception doit être vérifiée manuellement.
+
+### Traiter plusieurs dossiers
+
+Dans Mes candidatures, sélectionner les lettres prêtes puis **Enchaîner les sites**. Le récapitulatif distingue le préremplissage et les soumissions expressément autorisées. Les étapes de navigation reconnues se suivent dans Chrome. Laisser l’application et le serveur ouverts. **Arrêter le lot web** interrompt les prochaines actions, sans rappeler une transmission déjà effectuée.
+
+Les dossiers en attente de validation restent dans Chrome. Une demande de consentement, un champ inconnu, un CAPTCHA ou un refus du portail suspend le dossier. La sélection passe au suivant. Une lettre prête ou un formulaire rempli ne prouve pas la réception. Sans URL explicitement autorisée, le dernier clic reste manuel.
+
+Dans Recherche, choisir **Candidatures spontanées**, puis la zone et **Trouver des employeurs avec e-mail**. Les résultats réunissent un annuaire initial de six destinataires et les invitations explicites trouvées sur les portails configurés. Les pages sources sont consultables sur chaque fiche. Une adresse publiée ne garantit pas la délivrabilité. Sélectionner les contacts puis **Préparer la sélection** pour créer les dossiers et générer leurs lettres avec le mode configuré. Relire, simuler puis confirmer le lot SMTP. Le plafond d’envoi reste applicable.

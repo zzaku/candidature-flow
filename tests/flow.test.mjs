@@ -199,7 +199,19 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   await mixed.addInitScript(
     ({ dossier, second, profile }) => {
       localStorage.setItem('candidature-flow.profile.v1', JSON.stringify(profile));
-      localStorage.setItem('candidature-flow.applications.v1', JSON.stringify([dossier, second]));
+      localStorage.setItem(
+        'candidature-flow.applications.v1',
+        JSON.stringify([
+          dossier,
+          second,
+          {
+            ...dossier,
+            id: crypto.randomUUID(),
+            company: 'Site B',
+            offerUrl: 'https://jobs.smartrecruiters.com/Test/456',
+          },
+        ]),
+      );
     },
     {
       dossier,
@@ -223,9 +235,9 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   await mixed.goto(url);
   await mixed.locator('.mobile-menu').click();
   await mixed.getByRole('button', { name: /Mes candidatures/ }).click();
-  await mixed.getByRole('button', { name: 'Postuler sur le site' }).waitFor();
+  await mixed.getByRole('button', { name: 'Postuler sur le site' }).first().waitFor();
   await mixed.locator('thead input').check();
-  await mixed.getByText(/1 par e-mail · 1 sur site/).waitFor();
+  await mixed.getByText(/1 par e-mail · 2 sur site/).waitFor();
   await mixed.getByText('Simuler les e-mails').click();
   await mixed.getByText(/1 en attente/).waitFor();
   assert.equal(simulated.mode, 'simulation');
@@ -233,9 +245,51 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
     simulated.items.map((i) => i.to),
     ['recrutement@example.org'],
   );
-  assert.equal(await mixed.getByText('Simuler les e-mails').count(), 0);
+  assert.equal(await mixed.getByText('Simuler les e-mails').count(), 1);
   await mixed.locator('.company-cell').first().click();
   assert.equal(await mixed.getByText(/Préparer une candidature spontanée/).count(), 0);
+  await mixed.getByRole('dialog').getByRole('button', { name: 'Fermer' }).click();
+  const calls = [];
+  await mixed.route('**/api/web', async (r) => {
+    const payload = r.request().postDataJSON();
+    calls.push(payload);
+    return r.fulfill({
+      json: { message: calls.length === 1 ? 'Contrôle de sécurité détecté' : 'Deuxième dossier traité' },
+    });
+  });
+  mixed.once('dialog', (d) => d.accept());
+  await mixed.getByText('Enchaîner les sites (2)').click();
+  await mixed.getByText('Deuxième dossier traité', { exact: false }).first().waitFor();
+  assert.deepEqual(
+    calls.map((x) => x.auto),
+    [false, false],
+  );
+  assert.notEqual(calls[0].url, calls[1].url);
+  await mixed.locator('.mobile-menu').click();
+  await mixed.getByRole('button', { name: 'Recherche', exact: true }).click();
+  await mixed.getByRole('button', { name: 'Candidatures spontanées' }).click();
+  await mixed.route('**/api/spontaneous', (r) =>
+    r.fulfill({
+      json: ['a', 'b'].map((name) => ({
+        email: name + '@example.org',
+        company: 'Entreprise ' + name,
+        city: 'Paris',
+        description: 'Administratif',
+        website: 'https://example.org/' + name,
+      })),
+    }),
+  );
+  await mixed.getByText('Trouver des employeurs avec e-mail').click();
+  await mixed.getByLabel('Tout sélectionner').check();
+  await mixed.getByText('Préparer la sélection (2)').click();
+  await mixed.getByText(/2 par e-mail · 0 sur site/).waitFor();
+  await mixed.getByText('Simuler les e-mails').click();
+  await mixed.getByText(/1 en attente/).waitFor();
+  assert.equal(simulated.mode, 'simulation');
+  assert.deepEqual(
+    simulated.items.map((i) => i.to),
+    ['a@example.org', 'b@example.org'],
+  );
   await mixed.close();
   await page.getByText('Retirer le CV').click();
   await page.getByText('CV supprimé.').waitFor();

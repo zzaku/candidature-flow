@@ -3,7 +3,7 @@ import { posting } from '../shared/posting';
 import { combine, display, fields, keys, type FieldKey } from './lib/profile';
 import { readBackup } from './lib/backup';
 import { Search } from './Search';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Application, ApplicationStatus, AppConfig, CandidateProfile } from './types';
 import { loadApplications, loadProfile, saveApplications, saveProfile } from './lib/storage';
@@ -575,10 +575,12 @@ function App() {
     };
   }
 
-  async function generateSelected(): Promise<void> {
-    const targets = selectedApplications.length
-      ? selectedApplications.filter((a) => !a.sentAt && !['sent', 'replied', 'rejected'].includes(a.status))
-      : applications.filter((item) => item.status === 'draft');
+  async function generateSelected(batchTargets?: Application[]): Promise<void> {
+    const targets =
+      batchTargets ??
+      (selectedApplications.length
+        ? selectedApplications.filter((a) => !a.sentAt && !['sent', 'replied', 'rejected'].includes(a.status))
+        : applications.filter((item) => item.status === 'draft'));
     if (!targets.length) {
       setNotice({ type: 'info', text: 'Sélectionne des candidatures à préparer ou ajoute une entreprise.' });
       return;
@@ -598,7 +600,7 @@ function App() {
     );
     setApplications((current) => current.map((item) => ({ ...item, ...resultMap.get(item.id) })));
     setAiGenerating(false);
-    setSelectedIds([]);
+    setSelectedIds(batchTargets ? batchTargets.map((a) => a.id) : []);
     setNotice({ type: 'success', text: `${results.length} lettre(s) préparée(s). Relis-les avant envoi.` });
     if (results.length === 1) setActiveApplication({ ...targets[0], ...resultMap.get(targets[0].id) });
     setView('applications');
@@ -726,7 +728,65 @@ function App() {
   const byMail = (a: Application) => ready(a) && validEmail(a.email);
   const mailTargets = selectedApplications.filter(byMail);
   const sites = selectedApplications.filter((a) => ready(a) && !validEmail(a.email) && siteUrl(a));
-  async function applyWeb(a: Application, auto = false) {
+  const webController = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState('');
+  const [autoBatch, setAutoBatch] = useState(false);
+  const webTargets = sites.filter((a) => posting(a.offerUrl));
+  const authorized = webTargets.filter((a) => contacts[a.offerUrl]?.auto);
+  async function startBatch(targets: Application[], automatic: boolean) {
+    if (webController.current || !targets.length) return;
+    if (!cvFile || !profile.name.trim() || !validEmail(profile.email)) {
+      setNotice({ type: 'error', text: 'Vérifie ton nom, ton e-mail et ton CV avant de commencer.' });
+      return;
+    }
+    const chosen = [...new Map(targets.map((a) => [posting(a.offerUrl)?.api, a])).values()];
+    const description = chosen
+      .map(
+        (a) =>
+          a.company +
+          ' — ' +
+          a.position +
+          ' · ' +
+          new URL(a.offerUrl).hostname +
+          (automatic && contacts[a.offerUrl]?.auto
+            ? ' (envoi automatique)'
+            : ' (validation finale manuelle)'),
+      )
+      .join('\n');
+    if (
+      !confirm(
+        'Lancer le traitement de ' +
+          chosen.length +
+          ' dossier(s) ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
+          description,
+      )
+    )
+      return;
+    const control = new AbortController();
+    webController.current = control;
+    let completed = 0;
+    try {
+      for (const a of chosen) {
+        if (control.signal.aborted) break;
+        setProgress('Dossier ' + (completed + 1) + ' / ' + chosen.length + ' · ' + a.company);
+        await applyWeb(a, automatic && !!contacts[a.offerUrl]?.auto, control.signal);
+        if (!control.signal.aborted) completed++;
+      }
+    } finally {
+      webController.current = null;
+      setWebBusy('');
+      setProgress('');
+      setAutoBatch(false);
+      setNotice({
+        type: 'info',
+        text:
+          (control.signal.aborted ? 'Lot arrêté. ' : 'Traitement terminé. ') +
+          completed +
+          ' dossier(s) traité(s). Vérifie les résultats sous chaque entreprise.',
+      });
+    }
+  }
+  async function applyWeb(a: Application, auto = false, signal?: AbortSignal) {
     const info = contacts[a.offerUrl];
     const link = info?.apply || siteUrl(a);
     if (!link) return;
@@ -735,6 +795,7 @@ function App() {
       return;
     }
     if (
+      !signal &&
       !confirm(
         (auto
           ? 'Activer la soumission automatique pour cette candidature uniquement ?'
@@ -753,6 +814,7 @@ function App() {
     setWebInfo((c) => ({ ...c, [a.id]: 'Ouverture de Chrome…' }));
     try {
       const r = await fetch('/api/web', {
+        signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile, letter: a.letter, url: link, approved: true, auto }),
@@ -762,9 +824,14 @@ function App() {
       if (result.confirmed) updateApplication(a.id, { status: 'sent', sentAt: new Date().toISOString() });
       setWebInfo((c) => ({ ...c, [a.id]: result.message }));
     } catch {
-      setWebInfo((c) => ({ ...c, [a.id]: 'Ouverture assistée indisponible. Utilise le lien direct.' }));
+      setWebInfo((c) => ({
+        ...c,
+        [a.id]: signal?.aborted
+          ? 'Lot arrêté. Vérifie Chrome.'
+          : 'Ouverture assistée indisponible. Utilise le lien direct.',
+      }));
     } finally {
-      setWebBusy('');
+      if (!signal) setWebBusy('');
     }
   }
   function actions(a: Application, detail = false) {
@@ -909,7 +976,9 @@ function App() {
         letter: t.letter,
         body: [
           'Madame, Monsieur,',
-          'Je vous adresse ma candidature pour ' +
+          (t.kind === 'spontaneous'
+            ? 'Je vous adresse ma candidature spontanée pour '
+            : 'Je vous adresse ma candidature pour ') +
             (t.position || 'un poste adapté à mon profil') +
             '. Vous trouverez mon CV et ma lettre en pièces jointes.',
           'Cordialement,',
@@ -934,7 +1003,7 @@ function App() {
         type: 'success',
         text: data.count + ' en attente · ' + (items.length - data.count) + ' doublon(s) ignoré(s).',
       });
-      setSelectedIds((ids) => ids.filter((id) => !targets.some((t) => t.id === id)));
+      if (real) setSelectedIds((ids) => ids.filter((id) => !targets.some((t) => t.id === id)));
     } catch (e) {
       setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Campagne impossible.' });
     } finally {
@@ -1148,8 +1217,34 @@ function App() {
             </div>
           )}
 
+          {progress && (
+            <div className="batch-tools" role="status">
+              <strong>{progress}</strong>
+              <button className="button button-outline" onClick={() => webController.current?.abort()}>
+                Arrêter le lot web
+              </button>
+            </div>
+          )}
           {view === 'search' && (
             <Search
+              prepare={(rows) => {
+                if (aiGenerating) return;
+                const batch = rows.map((e) => ({
+                  ...newApplication(),
+                  company: e.company,
+                  kind: 'spontaneous' as const,
+                  email: e.email,
+                  description: e.description,
+                  position: profile.headline.slice(0, 160),
+                  notes: 'Source : ' + e.website,
+                }));
+                setApplications((old) => [...batch, ...old]);
+                setView('applications');
+                setFilter('all');
+                setQuery('');
+                setSelectedIds(batch.map((a) => a.id));
+                void generateSelected(batch);
+              }}
               cvPanel={cvPanel}
               cv={cvFile}
               pending={pendingCv}
@@ -1442,21 +1537,44 @@ function App() {
                       {selectedApplications.length - mailTargets.length - sites.length} autres
                     </span>
                     {sites.length > 0 && (
-                      <span>Sans e-mail publié, utilise « Postuler sur le site » pour chaque dossier.</span>
+                      <span>
+                        Les formulaires compatibles s’enchaînent. Les dossiers à vérifier restent ouverts dans
+                        Chrome.
+                      </span>
                     )}
                   </div>
                   <div className="bulk-actions">
-                    <button className="button button-soft" onClick={generateSelected} disabled={aiGenerating}>
+                    <button
+                      className="button button-soft"
+                      onClick={() => void generateSelected()}
+                      disabled={aiGenerating}
+                    >
                       <Icon name="spark" />
                       {aiGenerating ? 'Génération…' : 'Générer les lettres'}
                     </button>
-                    {sites.length > 0 && (
-                      <button
-                        className="button button-primary"
-                        onClick={() => setActiveApplication(sites[0])}
-                      >
-                        Voir le premier dossier sur site
-                      </button>
+                    {webTargets.length > 0 && (
+                      <>
+                        {authorized.length > 0 && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={autoBatch}
+                              onChange={(e) => setAutoBatch(e.target.checked)}
+                            />
+                            Autoriser la soumission sur {authorized.length} formulaire(s) approuvé(s)
+                          </label>
+                        )}
+                        <button
+                          className="button button-primary"
+                          disabled={!!webBusy || !!progress || aiGenerating}
+                          onClick={() => startBatch(webTargets, autoBatch)}
+                        >
+                          Enchaîner les sites ({webTargets.length})
+                        </button>
+                        {!authorized.length && (
+                          <small>Préremplissage et étapes automatiques · validation finale manuelle</small>
+                        )}
+                      </>
                     )}
                     {mailTargets.length > 0 && (
                       <>
@@ -1581,7 +1699,11 @@ function App() {
                     action explicite.
                   </span>
                 </div>
-                <button className="button button-soft" onClick={generateSelected} disabled={aiGenerating}>
+                <button
+                  className="button button-soft"
+                  onClick={() => void generateSelected()}
+                  disabled={aiGenerating}
+                >
                   <Icon name="spark" />
                   Préparer les brouillons
                 </button>

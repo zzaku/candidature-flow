@@ -27,3 +27,9 @@ Le sélecteur géographique utilise les communes de la région 11 issues de l’
 Le navigateur consulte /api/contact pour les liens ATS reconnus. shared/posting.ts reconstruit les URL d’API à partir d’identifiants validés. Les appels n’acceptent pas de redirection. Le cache des contacts est local et temporaire. L’extraction heuristique ignore les adresses ambiguës et ne devine pas de destinataire. Un contact saisi ou retiré manuellement reste prioritaire.
 
 Le parcours web assisté utilise Playwright et Chrome sur la machine du serveur, indépendamment de l’extension. /api/web nécessite une confirmation, une offre reconnue et un PDF local. Les redirections inattendues interrompent le remplissage. Une autorisation par URL et une action explicite sont requises pour toute soumission automatique. La table web_attempts interdit une deuxième tentative automatique sur la même référence. Le suivi manuel et les envois web sont distincts de la file SMTP.
+
+### Lots web et recherche spontanée
+
+Le navigateur orchestre le lot web séquentiellement. Le serveur réutilise Chrome avec un contexte distinct par dossier. Les contrôles d’origine et de référence ATS sont répétés à chaque étape. Les sélecteurs Playwright incluent les racines Shadow DOM ouvertes. Les champs sont réexaminés après le rendu. Le navigateur s’arrête sur les questions inconnues et ne valide pas les consentements. Les boutons de navigation ambigus et les soumissions sans URL approuvée restent manuels. Un arrêt interrompt les opérations suivantes. Un rechargement de l’application ne reprend pas la file web automatiquement.
+
+La recherche spontanée combine un répertoire de pages employeur et les annonces publiques du catalogue qui invitent à une candidature spontanée. Les contacts sont dédupliqués par adresse et classés sur le profil. La préparation crée des dossiers spontanés avec la source dans les notes. Le passage à la file SMTP est distinct et requiert une confirmation.

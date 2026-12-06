@@ -135,3 +135,10 @@ export async function discover(f: Options) {
     count: boards.length,
   };
 }
+
+export async function publicListings() {
+  const batches = await Promise.allSettled(
+    provider.options.flatMap((source) => catalog[source].map((id) => board(source, id, false))),
+  );
+  return batches.flatMap((b) => (b.status === 'fulfilled' ? b.value : []));
+}

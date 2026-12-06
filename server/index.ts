@@ -1,3 +1,4 @@
+import { criteria, searchEmployers } from './spontaneous.js';
 import { allowed, openWeb } from './web.js';
 import { lookup } from './contact.js';
 import { discover, preferences } from './discovery.js';
@@ -187,6 +188,8 @@ app.post('/api/web', async (req, res) => {
     return;
   }
   try {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
     const { profile, letter, url, auto } = parsed.data;
     const row = db.prepare('SELECT pdf FROM cv').get();
     if (!row) {
@@ -209,6 +212,7 @@ app.post('/api/web', async (req, res) => {
           cover: await renderLetterPdf(letter, profile.name),
         },
         auto,
+        controller.signal,
       ),
     );
   } catch {
@@ -226,6 +230,19 @@ app.post('/api/contact', async (req, res) => {
     res.json({ ...result, auto: allowed(result.apply || req.body.link) });
   } catch {
     res.sendStatus(502);
+  }
+});
+
+app.post('/api/spontaneous', async (req, res, next) => {
+  const input = criteria.safeParse(req.body);
+  if (!input.success) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    res.json(await searchEmployers(input.data));
+  } catch (e) {
+    next(e);
   }
 });
 

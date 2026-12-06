@@ -1,3 +1,4 @@
+import { Spontaneous, type Employer } from './Spontaneous';
 import { towns } from '../shared/communes';
 import { departments, matchesZone } from '../shared/geo';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -25,6 +26,7 @@ export function Search({
   add,
   items,
   cvPanel,
+  prepare,
   cv,
   pending,
   aiReady,
@@ -33,10 +35,13 @@ export function Search({
   add: (job: Job) => void;
   items: Application[];
   cvPanel: ReactNode;
+  prepare: (rows: Employer[]) => void;
   cv: File | null;
   pending: boolean;
   aiReady: boolean;
 }) {
+  const [direct, setDirect] = useState(false);
+  const [employers, setEmployers] = useState<Employer[] | null>(null);
   const [zone, setZone] = useState(() => (matchesZone(profile.city, 'idf') ? 'idf' : ''));
   const [available, setAvailable] = useState<string[]>([]);
   const cities =
@@ -71,6 +76,7 @@ export function Search({
   useEffect(() => {
     let active = true;
     setResult(null);
+    setEmployers(null);
     setNotice('');
     setAi(false);
     if (cv)
@@ -89,7 +95,18 @@ export function Search({
     setBusy(true);
     setNotice('');
     setResult(null);
+    setEmployers(null);
     try {
+      if (direct) {
+        const r = await fetch('/api/spontaneous', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ zone, city, q, profile: background, near: profile.city }),
+        });
+        if (!r.ok) throw Error();
+        setEmployers(await r.json());
+        return;
+      }
       const r = await fetch('/api/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -150,20 +167,43 @@ export function Search({
     setZone('');
     setCustom('');
     setResult(null);
+    setEmployers(null);
     setNotice('');
   }
   return (
     <div className="job-search">
       <div className="eyebrow">RECHERCHE D’OFFRES</div>
       <h1>Trouver un emploi</h1>
+      <div className="search-mode">
+        {['Offres d’emploi', 'Candidatures spontanées'].map((label, i) => (
+          <button
+            key={label}
+            disabled={busy}
+            aria-pressed={direct === !!i}
+            onClick={() => {
+              setDirect(!!i);
+              setEmployers(null);
+              setResult(null);
+              setNotice('');
+              setQ('');
+              setContract('');
+              setCustom('');
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {cvPanel}
       <section className="panel finder">
         <h2>
-          {reading
-            ? 'Lecture du CV…'
-            : background
-              ? 'Les offres qui te correspondent'
-              : 'Explorer les offres'}
+          {direct
+            ? 'Entreprises qui acceptent les candidatures par e-mail'
+            : reading
+              ? 'Lecture du CV…'
+              : background
+                ? 'Les offres qui te correspondent'
+                : 'Explorer les offres'}
         </h2>
         <p>
           {cv && !reading && !text
@@ -183,42 +223,53 @@ export function Search({
           }}
           onChange={() => {
             setResult(null);
+            setEmployers(null);
             setNotice('');
           }}
         >
           <fieldset disabled={busy}>
-            <legend>Sources</legend>
-            <div className="choices">
-              <button
-                type="button"
-                aria-pressed={sources.length === all.length}
-                onClick={() => {
-                  setSources(all);
-                  setCustom('');
-                  setResult(null);
-                }}
-              >
-                Toutes
-              </button>
-              {all.map((s) => (
-                <label key={s}>
-                  <input
-                    type="checkbox"
-                    checked={sources.includes(s)}
-                    onChange={() => {
+            {direct ? (
+              <p className="scope">
+                Adresses publiées par les employeurs · 6 contacts de référence et recherche sur les trois
+                portails
+              </p>
+            ) : (
+              <>
+                <legend>Sources</legend>
+                <div className="choices">
+                  <button
+                    type="button"
+                    aria-pressed={sources.length === all.length}
+                    onClick={() => {
+                      setSources(all);
                       setCustom('');
-                      setSources(sources.includes(s) ? sources.filter((x) => x !== s) : [...sources, s]);
+                      setResult(null);
+                      setEmployers(null);
                     }}
-                  />
-                  {labels[s]}
-                </label>
-              ))}
-            </div>
-            <p className="scope">
-              {sources.length === 0
-                ? 'Sélectionne au moins une source.'
-                : 'Sélection de sites employeurs · Tous les contrats par défaut'}
-            </p>
+                  >
+                    Toutes
+                  </button>
+                  {all.map((s) => (
+                    <label key={s}>
+                      <input
+                        type="checkbox"
+                        checked={sources.includes(s)}
+                        onChange={() => {
+                          setCustom('');
+                          setSources(sources.includes(s) ? sources.filter((x) => x !== s) : [...sources, s]);
+                        }}
+                      />
+                      {labels[s]}
+                    </label>
+                  ))}
+                </div>
+                <p className="scope">
+                  {sources.length === 0
+                    ? 'Sélectionne au moins une source.'
+                    : 'Sélection de sites employeurs · Tous les contrats par défaut'}
+                </p>
+              </>
+            )}
             <div className="refine location-choice">
               <label>
                 Zone de recherche
@@ -269,13 +320,13 @@ export function Search({
                 )}
               </label>
             </div>
-            {aiReady && background && (
+            {!direct && aiReady && background && (
               <label className="ai-choice">
                 <input type="checkbox" checked={ai} onChange={(e) => setAi(e.target.checked)} />
                 Affiner avec Claude
               </label>
             )}
-            {ai && (
+            {!direct && ai && (
               <small>
                 Le texte du CV et le parcours seront transmis à Claude pour suggérer des métiers. Un appel
                 peut être facturé.
@@ -286,15 +337,17 @@ export function Search({
                 Affiner la recherche{contract || q || custom ? ' · filtres actifs' : ' (facultatif)'}
               </summary>
               <div className="refine">
-                <label>
-                  Contrat
-                  <select value={contract} onChange={(e) => setContract(e.target.value)}>
-                    <option value="">Tous les contrats</option>
-                    {['CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance'].map((c) => (
-                      <option key={c}>{c}</option>
-                    ))}
-                  </select>
-                </label>
+                {!direct && (
+                  <label>
+                    Contrat
+                    <select value={contract} onChange={(e) => setContract(e.target.value)}>
+                      <option value="">Tous les contrats</option>
+                      {['CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance'].map((c) => (
+                        <option key={c}>{c}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <label>
                   Métier ou compétence
                   <input
@@ -305,7 +358,7 @@ export function Search({
                   />
                 </label>
               </div>
-              {sources.length === 1 && (
+              {!direct && sources.length === 1 && (
                 <details>
                   <summary>Ajouter un portail précis</summary>
                   <label>
@@ -329,9 +382,15 @@ export function Search({
             </details>
             <button
               className="button button-primary start-search"
-              disabled={!!reading || pending || !sources.length}
+              disabled={!!reading || pending || (!direct && !sources.length)}
             >
-              {busy ? 'Recherche en cours…' : background ? 'Trouver les offres adaptées' : 'Voir les offres'}
+              {busy
+                ? 'Recherche en cours…'
+                : direct
+                  ? 'Trouver des employeurs avec e-mail'
+                  : background
+                    ? 'Trouver les offres adaptées'
+                    : 'Voir les offres'}
             </button>
           </fieldset>
         </form>
@@ -347,7 +406,7 @@ export function Search({
               {result.failed.length > 0 && (
                 <p>Résultats partiels. Portails indisponibles · {result.failed.join(', ')}</p>
               )}
-              {ai && (
+              {!direct && ai && (
                 <p>
                   {result.roles.length
                     ? 'Métiers suggérés · ' + result.roles.join(' · ')
@@ -357,6 +416,7 @@ export function Search({
             </>
           )}
         </div>
+        {employers && <Spontaneous rows={employers} items={items} prepare={prepare} />}
         {result?.jobs.map((j) => (
           <article key={j.offerUrl}>
             <small>
@@ -381,7 +441,7 @@ export function Search({
             >
               {items.some((i) => i.offerUrl === j.offerUrl) ? 'Déjà ajouté' : 'Ajouter au suivi'}
             </button>
-            {aiReady && background && (
+            {!direct && aiReady && background && (
               <button
                 className="button button-outline"
                 disabled={busy}
