@@ -1,5 +1,5 @@
 import { z } from 'zod';
-const plain = (v: unknown) =>
+export const plain = (v: unknown) =>
   String(v ?? '')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -25,6 +25,22 @@ export function search(rows: Record<string, any>[], f: z.infer<typeof filters>, 
   const seen = new Set<string>();
   const jobs = rows
     .map((r) => ({
+      reference: String(r.id || r.absolute_url || r.hostedUrl || ''),
+      board: f.board,
+      source: f.source,
+      published: plain(r.releasedDate || r.first_published || r.createdAt || r.updated_at),
+      deadline: plain(r.validThrough || r.expiresAt),
+      applyUrl: plain(r.applyUrl),
+      locations: [
+        r.categories?.location,
+        r.location?.city,
+        r.location?.name,
+        ...(Array.isArray(r.categories?.allLocations) ? r.categories.allLocations : []),
+      ]
+        .filter(Boolean)
+        .map(plain),
+      lat: Number(r.location?.latitude) || undefined,
+      lon: Number(r.location?.longitude) || undefined,
       company: plain(r.company?.name || r.company_name || f.board),
       position: plain(r.text || r.title || r.name),
       city: plain(r.categories?.location || r.location?.city || r.location?.name),
@@ -33,7 +49,9 @@ export function search(rows: Record<string, any>[], f: z.infer<typeof filters>, 
           r.typeOfEmployment?.label ||
           r.metadata?.find((m: any) => /contract|emploi/i.test(m.name))?.value,
       ),
-      description: plain(r.descriptionPlain || r.content || r.department?.label).slice(0, 7000),
+      description: plain(
+        [r.descriptionPlain, r.additionalPlain, r.content].filter(Boolean).join(' ') || r.department?.label,
+      ).slice(0, 40000),
       offerUrl: String(
         r.hostedUrl ||
           r.absolute_url ||
@@ -42,7 +60,7 @@ export function search(rows: Record<string, any>[], f: z.infer<typeof filters>, 
       expired: r.active === false || Date.parse(r.validThrough || r.expiresAt) <= Date.now(),
     }))
     .filter((j) => {
-      const key = fold([j.company, j.position, j.city].join('|'));
+      const key = j.reference || j.offerUrl;
       if (
         j.expired ||
         !j.position ||

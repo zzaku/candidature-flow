@@ -1,19 +1,23 @@
 import { matchesZone, matchesCity } from '../shared/geo.js';
+import { posting } from '../shared/posting.js';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { search, sources } from './jobs.js';
-
-const catalog = {
-  lever: ['blablacar', 'vestiairecollective'],
-  greenhouse: ['deliveroo', 'datadog'],
-  smart: ['Eurofins', 'VeoliaEnvironnementSA', 'AccorHotel', 'KIABI', 'METROMAKRO', 'SopraSteria1'],
-};
-const provider = z.enum(['lever', 'greenhouse', 'smart']);
-type Provider = z.infer<typeof provider>;
+import { boards, provider, collectBoard, type Offer } from './collect.js';
+import { scheduleDetails, enrich } from './details.js';
+import { db } from './store.js';
+const contract = z.enum(['', 'CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance']);
+const weights = z.object({
+  role: z.number().min(0).max(100),
+  skills: z.number().min(0).max(100),
+  distance: z.number().min(0).max(100),
+  contract: z.number().min(0).max(100),
+  fresh: z.number().min(0).max(100),
+});
 export const preferences = z.object({
-  sources: z.array(provider).min(1).max(3),
+  sources: z.array(provider).min(1).max(7),
   zone: z.enum(['', 'idf', '75', '77', '78', '91', '92', '93', '94', '95']).default(''),
   city: z.string().max(150),
-  contract: z.enum(['', 'CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance']),
+  contract,
   q: z.string().max(120),
   profile: z.string().max(20000),
   near: z.string().max(150),
@@ -23,32 +27,19 @@ export const preferences = z.object({
     .string()
     .regex(/^[\w-]{0,80}$/)
     .default(''),
+  contracts: z.array(contract).max(6).default([]),
+  areas: z.string().max(400).default(''),
+  exclude: z.string().max(500).default(''),
+  expanded: z.boolean().default(true),
+  remote: z.boolean().default(false),
+  radius: z.number().positive().max(1500).optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lon: z.number().min(-180).max(180).optional(),
+  weights: weights.optional(),
+  refresh: z.boolean().default(false),
+  snapshot: z.string().uuid().optional(),
 });
-type Options = z.infer<typeof preferences>;
-type Offer = ReturnType<typeof search>['jobs'][number] & { source: Provider };
-const cache = new Map<string, { until: number; data: Promise<Offer[]> }>();
-async function board(source: Provider, id: string, custom: boolean) {
-  const url = sources[source](id) + (source === 'smart' && !custom ? '&country=fr' : '');
-  const hit = cache.get(url);
-  if (hit && hit.until > Date.now()) return hit.data;
-  const data = (async () => {
-    const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) });
-    if (!r.ok) throw Error();
-    const d = await r.json();
-    const rows = d.jobs ?? d.content ?? d;
-    if (!Array.isArray(rows)) throw Error();
-    return search(rows, { source, board: id, q: '', city: '', contract: '', page: 1 }, rows.length).jobs.map(
-      (j) => ({ ...j, source }),
-    );
-  })();
-  if (!custom) cache.set(url, { until: Date.now() + 300000, data });
-  try {
-    return await data;
-  } catch (e) {
-    cache.delete(url);
-    throw e;
-  }
-}
+export type Options = z.infer<typeof preferences>;
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const stop = new Set(
   'avec dans pour des les une sur par aux chez est ses mon mes vos notre votre plus tous entre ainsi experience competences formation profil poste travail equipe depuis professionnelle professionnel cours emploi recherche contrat missions annees paris france vous nous'.split(
@@ -58,87 +49,222 @@ const stop = new Set(
 function words(s: string) {
   return [...new Set(fold(s).match(/[a-z]{3,}/g) ?? [])]
     .filter((w) => !stop.has(w))
-    .map((w) => (w.length > 4 ? w.replace(/s$/, '') : w));
+    .map((w) =>
+      w
+        .replace(/s$/, '')
+        .replace(/trice$/, 'teur')
+        .replace(/ive$/, 'if')
+        .replace(/(ant|ent|ier)e$/, '$1'),
+    );
 }
-const contractTerms: Record<string, RegExp> = {
-  CDI: /\bcdi\b|permanent/,
-  CDD: /\bcdd\b|fixed.term/,
+const terms: Record<string, RegExp> = {
+  CDI: /\bcdi\b|permanent|indetermine/,
+  CDD: /\bcdd\b|fixed.term|duree determine/,
   Intérim: /interim|temporary/,
   Stage: /\bstage\b|internship/,
   Alternance: /alternan|apprenti/,
   Freelance: /freelance|independant/,
 };
-export function rank(rows: Offer[], f: Options, roles: string[] = []) {
-  const terms = new Set(words(f.profile));
-  const inferred = new Set(words(roles.join(' ')));
-  const near = fold(f.near).split(/[,(/]/)[0].replace(/\d/g, '').trim();
-  const seen = new Set<string>();
+function coordinates(a: number, b: number, x: number, y: number) {
+  const r = Math.PI / 180;
+  return (
+    Math.round(
+      12742 *
+        Math.asin(
+          Math.sqrt(
+            Math.sin(((x - a) * r) / 2) ** 2 +
+              Math.cos(a * r) * Math.cos(x * r) * Math.sin(((y - b) * r) / 2) ** 2,
+          ),
+        ) *
+        10,
+    ) / 10
+  );
+}
+const split = (s = '') =>
+  s
+    .split(/[,;|]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+const contractName = (j: Offer) =>
+  Object.keys(terms).find((k) => terms[k].test(fold(j.contract + ' ' + j.position))) || '';
+function relevant(j: Offer, q: string, expanded: boolean) {
+  const text = fold(j.position + ' ' + j.description);
+  return split(q).some((raw) => {
+    const phrase = fold(raw);
+    if (!expanded || /^".*"$/.test(phrase)) return text.includes(phrase.replace(/^"|"$/g, ''));
+    const wanted = words(phrase),
+      found = new Set(words(text));
+    if (!wanted.length) return text.includes(phrase);
+    return wanted.every(
+      (w) =>
+        found.has(w) ||
+        (wanted.includes('saisie') &&
+          ['agent', 'operateur'].includes(w) &&
+          ['agent', 'operateur'].some((a) => found.has(a))),
+    );
+  });
+}
+export function rank(rows: Offer[], f: Options, roles: string[] = [], excluded: Record<string, number> = {}) {
+  const profile = new Set(words(f.profile)),
+    suggestions = new Set(words(roles.join(' '))),
+    near = f.near?.split(/[,(/]/)[0].replace(/\d/g, '').trim();
+  const seen = new Set<string>(),
+    groups = new Map<string, number>();
+  const weights = f.weights || { role: 45, skills: 20, distance: 15, contract: 10, fresh: 10 };
+  const contracts = f.contracts?.length ? f.contracts : f.contract ? [f.contract] : [];
+  const areas = split(f.areas);
+  const banned = split(f.exclude).map(fold);
   const results = [];
   for (const j of rows) {
-    const key = fold([j.company, j.position, j.city].join('|'));
-    const location = fold(j.city);
-    const title = fold(j.position);
-    const text = fold(j.position + ' ' + j.description);
-    if (
-      seen.has(key) ||
-      !matchesZone(j.city, f.zone) ||
-      !matchesCity(j.city, f.city) ||
-      !fold(f.q)
-        .trim()
-        .split(/\s+/)
-        .every((w) => text.includes(w))
-    )
+    const group = fold([j.company, j.position, j.city].join('|'));
+    const key =
+      posting(j.offerUrl)?.api ||
+      (j.reference ? [j.source, j.board, j.reference].join('|') : j.offerUrl || group);
+    const locations = [...new Set([j.city, ...(j.locations || [])].filter(Boolean))];
+    const normalized = contractName(j);
+    const km =
+      f.lat != null && f.lon != null && j.lat != null && j.lon != null
+        ? coordinates(f.lat, f.lon, j.lat, j.lon)
+        : undefined;
+    const remote = j.remote || /teletravail|remote/i.test(fold(j.city + ' ' + j.position));
+    const inZone = locations.some(
+      (c) =>
+        matchesZone(c, f.zone) &&
+        matchesCity(c, f.city) &&
+        (!areas.length || areas.some((a) => matchesZone(c, a) || matchesCity(c, a))),
+    );
+    const reason =
+      j.expired ||
+      (j.deadline && Date.parse(j.deadline) + (j.deadline.length === 10 ? 86400000 : 0) <= Date.now())
+        ? 'clôturée'
+        : seen.has(key)
+          ? 'copie'
+          : banned.some((s) => fold([j.company, j.description, j.position].join(' ')).includes(s))
+            ? 'exclusion'
+            : f.q.trim() && !relevant(j, f.q, f.expanded)
+              ? 'métier'
+              : contracts.length && normalized && !contracts.includes(normalized as any)
+                ? 'contrat'
+                : !(remote && f.remote) &&
+                    ((locations.length && !inZone) || (f.radius && km != null && km > f.radius))
+                  ? 'mobilité'
+                  : '';
+    if (reason) {
+      excluded[reason] = (excluded[reason] || 0) + 1;
       continue;
-    const contract = fold(j.contract + ' ' + title);
-    if (f.contract && !contractTerms[f.contract].test(contract)) continue;
+    }
     seen.add(key);
-    const matches = words(title).filter((w) => terms.has(w) || inferred.has(w));
+    groups.set(group, (groups.get(group) || 0) + 1);
+    const matches = words(j.position).filter((w) => profile.has(w) || suggestions.has(w));
     const skills = words(j.description)
-      .filter((w) => terms.has(w))
+      .filter((w) => profile.has(w))
       .slice(0, 5);
-    const local = Boolean(near && location.includes(near));
-    const score =
-      matches.length * 10 +
-      skills.length +
-      (local ? 7 : 0) +
-      Number(location.includes('france') || j.source === 'smart');
-    results.push({ ...j, score, local, matches: [...new Set([...matches, ...skills])].slice(0, 4) });
+    const local = !!near && locations.some((c) => matchesCity(c, near));
+    const age = (Date.now() - Date.parse(j.published || '')) / 86400000;
+    const points = {
+      métier: Math.round(weights.role * Math.min(1, (matches.length + (f.q ? 1 : 0)) / 2)),
+      compétences: Math.round((weights.skills * skills.length) / 5),
+      mobilité: Math.round(
+        weights.distance *
+          (km != null ? Math.max(0, 1 - km / (f.radius || 100)) : local || (f.remote && remote) ? 1 : 0),
+      ),
+      contrat: contracts.length && normalized ? weights.contract : 0,
+      récence: age >= 0 && age < 30 ? Math.round(weights.fresh * (1 - age / 30)) : 0,
+    };
+    const gaps = [
+      !locations.length ? 'Lieu inconnu' : '',
+      !normalized ? 'Contrat inconnu' : '',
+      f.radius && km == null ? 'Distance inconnue' : '',
+      j.archive ? 'Archive à vérifier' : '',
+    ].filter(Boolean);
+    results.push({
+      ...j,
+      group,
+      key,
+      km,
+      normalized,
+      gaps,
+      points,
+      score: Object.values(points).reduce((a, b) => a + b, 0),
+      local,
+      matches: [...new Set([...matches, ...skills])].slice(0, 5),
+    });
   }
-  return results.sort((a, b) => b.score - a.score);
+  return results
+    .map((j) => ({ ...j, similar: (groups.get(j.group) || 0) > 1 }))
+    .sort((a, b) => b.score - a.score || a.group.localeCompare(b.group) || a.key.localeCompare(b.key));
+}
+export type Ranked = ReturnType<typeof rank>[number];
+export function snapshot(id: string) {
+  const row = db
+    .prepare('select data from snapshots where id=? and created>?')
+    .get(id, Date.now() - 86400000);
+  if (!row) throw Error('expired');
+  return JSON.parse(String(row.data)) as {
+    jobs: Ranked[];
+    failed: string[];
+    count: number;
+    total: number;
+    roles: string[];
+    cities: string[];
+    stats: unknown[];
+    excluded: Record<string, number>;
+  };
 }
 export async function discover(f: Options) {
-  const boards = f.sources.flatMap((s) => (f.custom ? [f.custom] : catalog[s]).map((id) => ({ s, id })));
-  const requests = Promise.allSettled(boards.map(({ s, id }) => board(s, id, !!f.custom)));
+  if (f.snapshot) {
+    const result = snapshot(f.snapshot);
+    return { ...result, snapshot: f.snapshot, jobs: result.jobs.slice((f.page - 1) * 10, f.page * 10) };
+  }
+  const list = boards(f.sources, f.custom);
+  const requests = Promise.all(list.map((b) => collectBoard(b, !!f.custom, f.refresh)));
   let roles: string[] = [];
   if (f.ai && f.profile.trim()) {
     try {
       const { claude, parseProfileJson } = await import('./ai.js');
-      const answer = await claude(
-        'Propose les 5 intitulés de métiers les plus pertinents pour ce parcours, en français. Réponds uniquement avec un tableau JSON de chaînes. Aucune coordonnée.',
-        f.profile,
-        true,
-      );
-      roles = z.array(z.string().max(100)).max(8).parse(parseProfileJson(answer));
-    } catch {
-      /* classement local disponible */
-    }
+      roles = z
+        .array(z.string().max(100))
+        .max(8)
+        .parse(
+          parseProfileJson(
+            await claude(
+              'Propose 5 métiers en français au format tableau JSON, sans coordonnées.',
+              f.profile,
+              true,
+            ),
+          ),
+        );
+    } catch {}
   }
-  const data = await requests;
-  const rows = data.flatMap((d) => (d.status === 'fulfilled' ? d.value : []));
-  const ranked = rank(rows, f, roles);
-  return {
-    cities: [...new Set(rows.map((j) => j.city).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr')),
-    jobs: ranked.slice((f.page - 1) * 10, f.page * 10),
-    total: ranked.length,
+  const batches = await requests,
+    rows = enrich(batches.flatMap((b) => b.rows));
+  const excluded: Record<string, number> = {};
+  const jobs = rank(rows, f, roles, excluded),
+    id = randomUUID();
+  scheduleDetails(jobs.filter((j) => !j.manual && j.description.length < 120).slice(0, 200));
+  const stats = batches.map(({ key, status, rows }, i) => ({
+    key,
+    state: status?.state || 'local',
+    error: status?.error,
+    retry: status?.retry,
+    before: rows.length,
+    after: jobs.filter((j) => j.source === list[i].source && j.board === list[i].board).length,
+  }));
+  const result = {
+    jobs,
+    total: jobs.length,
     roles,
-    failed: data.flatMap((d, i) => (d.status === 'rejected' ? [boards[i].id] : [])),
-    count: boards.length,
+    cities: [...new Set(rows.map((j) => j.city).filter(Boolean))].sort(),
+    failed: stats.filter((b) => b.error).map((b) => b.key + ' ' + b.error),
+    count: batches.length,
+    stats,
+    excluded,
   };
+  db.prepare('delete from snapshots where created<?').run(Date.now() - 86400000);
+  db.prepare('insert into snapshots values(?,?,?)').run(id, Date.now(), JSON.stringify(result));
+  return { ...result, snapshot: id, jobs: jobs.slice((f.page - 1) * 10, f.page * 10) };
 }
-
 export async function publicListings() {
-  const batches = await Promise.allSettled(
-    provider.options.flatMap((source) => catalog[source].map((id) => board(source, id, false))),
-  );
-  return batches.flatMap((b) => (b.status === 'fulfilled' ? b.value : []));
+  const batches = await Promise.all(boards(['smart', 'lever', 'greenhouse']).map((b) => collectBoard(b)));
+  return batches.flatMap((b) => b.rows);
 }

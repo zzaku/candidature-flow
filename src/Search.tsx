@@ -1,9 +1,18 @@
+import { Connectors, Prospects } from './Connectors';
 import { Spontaneous, type Employer } from './Spontaneous';
 import { towns } from '../shared/communes';
 import { departments, matchesZone } from '../shared/geo';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Application, CandidateProfile } from './types';
-const labels = { lever: 'Lever', greenhouse: 'Greenhouse', smart: 'SmartRecruiters' };
+const labels = {
+  lever: 'Lever',
+  greenhouse: 'Greenhouse',
+  smart: 'SmartRecruiters',
+  region: 'Région Île-de-France',
+  bpce: 'Groupe BPCE',
+  csp: 'Choisir le service public',
+  local: 'Mes imports',
+};
 type Source = keyof typeof labels;
 const all = Object.keys(labels) as Source[];
 type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'> & {
@@ -12,8 +21,20 @@ type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'
   source: Source;
   matches: string[];
   local: boolean;
+  km?: number;
+  score: number;
+  key: string;
+  reference: string;
+  similar: boolean;
+  manual?: boolean;
+  portalOnly?: boolean;
+  gaps: string[];
+  points: Record<string, number>;
 };
 type Result = {
+  snapshot?: string;
+  stats?: { key: string; before: number; after: number; state: string; error: string; retry: number }[];
+  excluded?: Record<string, number>;
   cities?: string[];
   jobs: Job[];
   total: number;
@@ -48,7 +69,19 @@ export function Search({
     zone === 'idf'
       ? [...new Set(Object.values(towns).flat())].sort((a, b) => a.localeCompare(b, 'fr'))
       : (towns[zone] ?? available);
-  const [sources, setSources] = useState(all),
+  const [extra, setExtra] = useState({
+    areas: '',
+    exclude: '',
+    expanded: true,
+    remote: false,
+    contracts: [] as string[],
+    weights: { role: 45, skills: 20, distance: 15, contract: 10, fresh: 10 },
+  });
+  const [geo, setGeo] = useState({ lat: '', lon: '', radius: '' });
+  const [selected, select] = useState(false),
+    [omitted, omit] = useState<string[]>([]),
+    [preview, setPreview] = useState<Job[]>([]);
+  const [sources, setSources] = useState(all.slice(0, 3)),
     [contract, setContract] = useState(''),
     [city, setCity] = useState(''),
     [q, setQ] = useState(''),
@@ -91,7 +124,26 @@ export function Search({
       active = false;
     };
   }, [cv]);
-  async function load(n: number) {
+  const options = {
+    sources,
+    contract,
+    city,
+    zone,
+    q,
+    custom: sources.length === 1 ? custom : '',
+    profile: background,
+    near: profile.city,
+    ai,
+    ...extra,
+    ...(geo.lat && geo.lon && geo.radius ? { lat: +geo.lat, lon: +geo.lon, radius: +geo.radius } : {}),
+  };
+  async function load(n: number, fresh = false) {
+    if (fresh) {
+      select(false);
+      omit([]);
+      setPreview([]);
+    }
+
     setBusy(true);
     setNotice('');
     setResult(null);
@@ -104,7 +156,19 @@ export function Search({
           body: JSON.stringify({ zone, city, q, profile: background, near: profile.city }),
         });
         if (!r.ok) throw Error();
-        setEmployers(await r.json());
+        const data = await r.json();
+        setEmployers(data.rows || data);
+        if (data.rows)
+          setNotice(
+            data.employers +
+              ' entreprises découvertes · ' +
+              data.invitations +
+              ' invitations à examiner · ' +
+              data.rows.length +
+              ' adresses retenues · ' +
+              data.pending +
+              ' fiches en attente',
+          );
         return;
       }
       const r = await fetch('/api/discover', {
@@ -112,21 +176,14 @@ export function Search({
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(75000),
         body: JSON.stringify({
-          sources,
-          contract,
-          city,
-          zone,
-          q,
-          custom: sources.length === 1 ? custom : '',
-          profile: background,
-          near: profile.city,
-          ai,
+          ...options,
+          snapshot: fresh ? undefined : result?.snapshot,
           page: n,
         }),
       });
       if (!r.ok) throw Error();
       const data: Result = await r.json();
-      if (data.failed.length === data.count) throw Error();
+      if (!data.count) setNotice('Aucun portail actif. Vérifie le registre.');
       setResult(data);
       setAvailable(data.cities ?? []);
       setPage(n);
@@ -160,7 +217,16 @@ export function Search({
     }
   }
   function reset() {
-    setSources(all);
+    setSources(all.slice(0, 3));
+    setExtra({
+      areas: '',
+      exclude: '',
+      expanded: true,
+      remote: false,
+      contracts: [],
+      weights: { role: 45, skills: 20, distance: 15, contract: 10, fresh: 10 },
+    });
+    setGeo({ lat: '', lon: '', radius: '' });
     setContract('');
     setQ('');
     setCity('');
@@ -219,7 +285,7 @@ export function Search({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void load(1);
+            void load(1, true);
           }}
           onChange={() => {
             setResult(null);
@@ -338,15 +404,28 @@ export function Search({
               </summary>
               <div className="refine">
                 {!direct && (
-                  <label>
-                    Contrat
-                    <select value={contract} onChange={(e) => setContract(e.target.value)}>
-                      <option value="">Tous les contrats</option>
+                  <div>
+                    <strong>Contrats acceptés</strong>
+                    <div className="session-actions">
                       {['CDI', 'CDD', 'Intérim', 'Stage', 'Alternance', 'Freelance'].map((c) => (
-                        <option key={c}>{c}</option>
+                        <label key={c}>
+                          <input
+                            type="checkbox"
+                            checked={extra.contracts.includes(c)}
+                            onChange={(e) =>
+                              setExtra({
+                                ...extra,
+                                contracts: e.target.checked
+                                  ? [...extra.contracts, c]
+                                  : extra.contracts.filter((v) => v !== c),
+                              })
+                            }
+                          />
+                          {c}
+                        </label>
                       ))}
-                    </select>
-                  </label>
+                    </div>
+                  </div>
                 )}
                 <label>
                   Métier ou compétence
@@ -358,7 +437,85 @@ export function Search({
                   />
                 </label>
               </div>
-              {!direct && sources.length === 1 && (
+              {!direct && (
+                <>
+                  <div className="refine">
+                    <label>
+                      Villes ou départements au choix
+                      <input
+                        value={extra.areas}
+                        placeholder="Paris, 92, 95"
+                        onChange={(e) => setExtra({ ...extra, areas: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Termes à exclure
+                      <input
+                        value={extra.exclude}
+                        placeholder="Séparés par une virgule"
+                        onChange={(e) => setExtra({ ...extra, exclude: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="session-actions">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={extra.expanded}
+                        onChange={(e) => setExtra({ ...extra, expanded: e.target.checked })}
+                      />
+                      Inclure les variantes métier
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={extra.remote}
+                        onChange={(e) => setExtra({ ...extra, remote: e.target.checked })}
+                      />
+                      Accepter le télétravail hors zone
+                    </label>
+                  </div>
+                  <small>
+                    Sépare les métiers par des virgules. Utilise des guillemets pour une expression exacte.
+                  </small>
+                  <details>
+                    <summary>Rayon et pondération</summary>
+                    <div className="refine">
+                      {(['lat', 'lon', 'radius'] as const).map((k, i) => (
+                        <label key={k}>
+                          {['Latitude', 'Longitude', 'Rayon en km'][i]}
+                          <input
+                            type="number"
+                            step="any"
+                            value={geo[k]}
+                            onChange={(e) => setGeo({ ...geo, [k]: e.target.value })}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <small>
+                      Renseigne les trois valeurs. Les offres sans coordonnées sont signalées séparément.
+                    </small>
+                    <div className="refine">
+                      {Object.entries(extra.weights).map(([k, v], i) => (
+                        <label key={k}>
+                          {['Métier', 'Compétences', 'Mobilité', 'Contrat', 'Récence'][i]}
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={v}
+                            onChange={(e) =>
+                              setExtra({ ...extra, weights: { ...extra.weights, [k]: +e.target.value } })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </details>
+                </>
+              )}
+              {!direct && sources.length === 1 && all.slice(0, 3).includes(sources[0]) && (
                 <details>
                   <summary>Ajouter un portail précis</summary>
                   <label>
@@ -416,9 +573,99 @@ export function Search({
             </>
           )}
         </div>
+        {result?.snapshot && (
+          <>
+            <details>
+              <summary>Résultats par source et exclusions</summary>
+              {result.stats?.map((b) => (
+                <p key={b.key}>
+                  {b.key} · {b.before} uniques · {b.after} retenues · {b.state} {b.error}{' '}
+                  {b.retry ? 'Reprise possible le ' + new Date(b.retry).toLocaleString() : ''}
+                </p>
+              ))}
+              {Object.entries(result.excluded || {}).map(([k, n]) => (
+                <p key={k}>
+                  {k} · {n}
+                </p>
+              ))}
+            </details>
+            {!!result.total && (
+              <div className="session-actions">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={(e) => {
+                      select(e.target.checked);
+                      omit([]);
+                      setPreview([]);
+                    }}
+                  />{' '}
+                  Sélectionner tous les résultats filtrés
+                </label>
+                {selected && (
+                  <button
+                    className="button button-outline"
+                    onClick={async () => {
+                      try {
+                        const r = await fetch('/api/snapshot/' + result.snapshot);
+                        if (!r.ok) throw Error();
+                        const jobs: Job[] = await r.json();
+                        const chosen = jobs.filter(
+                          (j) => !omitted.includes(j.key) && !items.some((a) => a.offerUrl === j.offerUrl),
+                        );
+                        setPreview(chosen);
+                        if (!chosen.length) setNotice('Aucun nouveau dossier.');
+                      } catch {
+                        setNotice('Recherche expirée. Relance la recherche.');
+                      }
+                    }}
+                  >
+                    Aperçu ({result.total - omitted.length})
+                  </button>
+                )}
+              </div>
+            )}
+            {preview.length > 0 && (
+              <div>
+                <div style={{ maxHeight: 240, overflow: 'auto' }}>
+                  {preview.map((j) => (
+                    <p key={j.key}>
+                      {j.company} · {j.position} · {j.reference}
+                    </p>
+                  ))}
+                </div>
+                <button
+                  className="button button-primary"
+                  onClick={() => {
+                    preview.forEach(add);
+                    select(false);
+                    setPreview([]);
+                    setNotice('Dossiers ajoutés à Mes candidatures. Aucune transmission.');
+                  }}
+                >
+                  Ajouter {preview.length} brouillons au suivi
+                </button>
+              </div>
+            )}
+          </>
+        )}
         {employers && <Spontaneous rows={employers} items={items} prepare={prepare} />}
         {result?.jobs.map((j) => (
-          <article key={j.offerUrl}>
+          <article key={j.key || j.offerUrl}>
+            {selected && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!omitted.includes(j.key)}
+                  onChange={(e) => {
+                    omit(e.target.checked ? omitted.filter((k) => k !== j.key) : [...omitted, j.key]);
+                    setPreview([]);
+                  }}
+                />{' '}
+                Inclure ce poste
+              </label>
+            )}
             <small>
               {labels[j.source]} · {j.company}
             </small>
@@ -434,6 +681,21 @@ export function Search({
               </div>
             )}
             <p>{j.description.slice(0, 220)}</p>
+            {j.points && (
+              <details>
+                <summary>
+                  {j.score} points · {j.reference} {j.similar ? '· Références similaires à comparer' : ''}
+                </summary>
+                {Object.entries(j.points)
+                  .map(([k, v]) => k + ' +' + v)
+                  .join(' · ')}
+              </details>
+            )}
+            <p>
+              {j.km != null ? j.km + ' km · ' : ''}
+              {j.gaps?.join(' · ')} {j.manual ? ' · Consultation manuelle' : ''}{' '}
+              {j.portalOnly ? ' · Recherche la référence sur le portail officiel' : ''}
+            </p>
             <button
               className="button button-primary"
               disabled={items.some((i) => i.offerUrl === j.offerUrl)}
@@ -471,6 +733,15 @@ export function Search({
           </button>
         )}
       </section>
+      {direct && <Prospects />}
+      {!direct && (
+        <Connectors
+          imported={() => {
+            setSources(['local']);
+            setResult(null);
+          }}
+        />
+      )}
     </div>
   );
 }

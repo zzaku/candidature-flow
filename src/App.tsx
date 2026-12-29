@@ -649,7 +649,7 @@ function App() {
   const links = JSON.stringify([
     ...new Set(
       applications
-        .filter((i) => !i.sentAt && i.status !== 'sent' && posting(i.offerUrl))
+        .filter((i) => !i.manual && !i.sentAt && i.status !== 'sent' && posting(i.offerUrl))
         .map((i) => i.offerUrl),
     ),
   ]);
@@ -683,7 +683,8 @@ function App() {
   }, [links]);
   useEffect(() => {
     const enrich = (a: Application) => {
-      if (a.email || a.sentAt || a.emailOptOut) return a;
+      if (a.manual || (a.status === 'ready' && a.detectedEmail) || a.email || a.sentAt || a.emailOptOut)
+        return a;
       const email = contacts[a.offerUrl]?.email || recruitmentEmail(a.description);
       return email && email.toLowerCase() !== profile.email.trim().toLowerCase()
         ? { ...a, email, detectedEmail: email }
@@ -715,6 +716,7 @@ function App() {
         ].includes(q.state),
     );
   const ready = (a: Application) =>
+    !a.manual &&
     !pendingMail(a) &&
     a.status === 'ready' &&
     !!a.letter.trim() &&
@@ -1181,6 +1183,8 @@ function App() {
                   ...newApplication(),
                   company: e.company,
                   kind: 'spontaneous' as const,
+                  detectedEmail: e.email,
+                  website: e.website,
                   email: e.email,
                   description: e.description,
                   position: profile.headline.slice(0, 160),
@@ -1199,7 +1203,12 @@ function App() {
               aiReady={config.aiReady}
               profile={profile}
               items={applications}
-              add={(job) => setApplications((current) => [{ ...newApplication(), ...job }, ...current])}
+              add={(job) =>
+                setApplications((current) => [
+                  { ...newApplication(), ...job, kind: 'offer', description: job.description.slice(0, 7000) },
+                  ...current,
+                ])
+              }
             />
           )}
           {view === 'overview' && (

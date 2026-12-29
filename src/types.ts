@@ -28,6 +28,10 @@ export interface Application {
   letter: string;
   emailSubject: string;
   emailOptOut?: boolean;
+  manual?: boolean;
+  reference?: string;
+  deadline?: string;
+  letterSource?: string;
   detectedEmail?: string;
   createdAt: string;
   sentAt?: string;
