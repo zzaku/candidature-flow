@@ -1,151 +1,553 @@
 import { z } from 'zod';
 import type { Express } from 'express';
-import { db } from './store.js';
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { db, documentVersion, hash, transaction, workspace, sync } from './store.js';
+import { posting } from '../shared/posting.js';
+import { refused, validEmail } from '../shared/contact.js';
+import type { CandidateProfile, Application } from '../src/types.js';
+import { readBackup } from '../src/lib/backup.js';
 
+const day = 86400000;
+function setting(name: string, initial: number, max: number) {
+  const n = Number(process.env[name] ?? initial);
+  if (!Number.isSafeInteger(n) || n < 1 || n > max) throw Error('Paramètre invalide ' + name);
+  return n;
+}
+const limit = setting('SMTP_DAILY_LIMIT', 5, 1000),
+  cooldown = setting('SPONTANEOUS_DAYS', 90, 3650);
+setting('SMTP_PORT', 587, 65535);
+const line = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[^\r\n]+$/);
 const message = z.object({
   id: z.string().uuid(),
-  to: z.string().email(),
-  subject: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .regex(/^[^\r\n]+$/),
-  body: z.string().trim().min(1).max(5000),
+  to: z.string().default(''),
+  subject: line.optional().default('Candidature'),
+  body: z.string().max(5000).default(''),
   letter: z.string().trim().min(1).max(12000),
-  candidateName: z.string().trim().min(1).max(120),
-  company: z.string().trim().min(1).max(160),
+  candidateName: line,
+  company: line,
+  kind: z.enum(['offer', 'spontaneous']).optional(),
+  url: z.string().max(2000).default(''),
+  auto: z.boolean().default(false),
+  validated: z.boolean().default(false),
+  channel: z.enum(['smtp', 'web']).optional(),
+  deadline: z.number().optional(),
 });
-export type Message = z.infer<typeof message>;
-const campaign = z.object({
-  items: z.array(message).min(1).max(50),
-  start: z.number().int().nonnegative(),
-  mode: z.enum(['simulation', 'smtp']),
+export type Message = z.infer<typeof message> & {
+  profile: CandidateProfile;
+  snapshot: string;
+  proof?: unknown;
+};
+const input = z.object({
+  items: z.array(z.unknown()).min(1).max(2000),
+  start: z.number().int().nonnegative().max(8640000000000000),
+  mode: z.enum(['simulation', 'smtp', 'web', 'mixed']),
   approved: z.boolean(),
   digest: z.string(),
+  revision: z.string().optional(),
+  profile: z.unknown().optional(),
+  requestId: z.string().uuid().optional(),
 });
-export function installQueue(
-  app: Express,
-  dispatch: (item: Message, cv: Buffer, simulate: boolean) => Promise<void>,
-) {
-  db.exec(`CREATE TABLE IF NOT EXISTS queue (
- id INTEGER PRIMARY KEY, application TEXT, fingerprint TEXT, mode TEXT, due INTEGER, state TEXT, payload TEXT, digest TEXT, attempts INTEGER DEFAULT 0, updated INTEGER);
- CREATE TABLE IF NOT EXISTS events(job INTEGER,state TEXT,at INTEGER);
- UPDATE queue SET state='incertain' WHERE state='en cours';`);
-  function cv() {
-    const row = db.prepare('SELECT pdf FROM cv').get();
-    if (!row) return;
+type Batch = z.input<typeof input>;
+type Row = {
+  id: number;
+  application: string;
+  campaign: string;
+  mode: string;
+  due: number;
+  state: string;
+  owner: string;
+  lease: number;
+  attempts: number;
+  exposed: number;
+  committed: number;
+  payload: string;
+  reason: string;
+  phase: string;
+};
+const task = (id: number) => db.prepare('select * from tasks where id=?').get(id) as unknown as Row;
+function cv() {
+  const row = db.prepare('select pdf from cv').get();
+  if (row) {
     const pdf = Buffer.from(row.pdf as Uint8Array);
-    return { pdf, digest: createHash('sha256').update(pdf).digest('hex') };
+    return { pdf, digest: hash(pdf) };
   }
-  function record(id: number, state: string) {
-    const now = Date.now();
+}
+function record(id: number, state: string, reason: string, phase: string, finish = true) {
+  const now = Date.now(),
+    row = task(id);
+  db.prepare(
+    'update tasks set state=?,reason=?,phase=?,updated=?,owner=case when ? then null else owner end,lease=case when ? then null else ? end where id=?',
+  ).run(state, reason, phase, now, +finish, +finish, now + 120000, id);
+  db.prepare('insert into history(job,state,phase,reason,at,correlation) values(?,?,?,?,?,?)').run(
+    id,
+    state,
+    phase,
+    reason,
+    now,
+    row.owner,
+  );
+  if (row.owner && finish)
+    db.prepare('update attempts set ended=?,state=? where id=?').run(now, state, row.owner);
+  if (finish)
     db.prepare(
-      "UPDATE queue SET state=?,updated=?,payload=CASE WHEN ?='attente' THEN payload ELSE NULL END WHERE id=?",
-    ).run(state, now, state, id);
-    db.prepare('INSERT INTO events VALUES(?,?,?)').run(id, state, now);
-    console.info(JSON.stringify({ job: id, state, at: now }));
-  }
+      "update campaigns set state='terminée' where id=? and state='active' and not exists(select 1 from tasks where campaign=? and (owner is not null or state='attente'))",
+    ).run(row.campaign, row.campaign);
+}
+const fold = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9]/g, '');
+const freeze = (a?: Application) => (a ? hash(JSON.stringify(a)) : '');
+const getPlan = (id: string) => db.prepare('select * from campaigns where id=?').get(id)!;
+const blocked = (a: Application) => a.emailOptOut || refused(a.description + ' ' + a.notes);
+function eligible(
+  m: z.output<typeof message>,
+  a: Application | undefined,
+  mode: string,
+  profile: CandidateProfile,
+) {
+  if (mode !== 'web' && (!validEmail(m.to) || !m.body.trim())) return 'recipient';
+  if (mode === 'simulation') return '';
+  if (
+    !profile ||
+    !profile.name?.trim() ||
+    profile.name.trim() !== m.candidateName ||
+    !validEmail(profile.email) ||
+    !a ||
+    a.status !== 'ready' ||
+    a.sentAt ||
+    a.company.trim() !== m.company ||
+    a.kind !== m.kind ||
+    a.letter.trim() !== m.letter ||
+    m.url !== (a.offerUrl || '')
+  )
+    return 'approval_changed';
+  if (
+    /\[(?:nom|poste|entreprise|a completer)|\{\{|lorem ipsum/i.test(m.letter) ||
+    !fold(m.letter).includes(fold(m.company)) ||
+    (a.position && !fold(m.letter).includes(fold(a.position)))
+  )
+    return 'letter_review';
+  if (mode === 'web') return posting(m.url) ? '' : 'unknown_site';
+  if (
+    blocked(a) ||
+    m.to !== a.email.trim() ||
+    m.to.toLowerCase() === profile.email.toLowerCase() ||
+    !m.validated ||
+    /^(?:support|dpo|privacy|rgpd|helpdesk|no.?reply)@/i.test(m.to)
+  )
+    return 'refused';
+  if (m.kind === 'offer' && !posting(m.url)) return 'unverified';
+  return '';
+}
+export function enqueue(batch: Batch) {
+  const b = input.parse(batch);
+  return transaction(() => {
+    const id = b.requestId || randomUUID(),
+      now = Date.now();
+    if (getPlan(id)) return { id, count: 0, excluded: ['replay'] };
+    if (cv()?.digest !== b.digest) throw Error('cv_changed');
+    const current = workspace(),
+      profile = b.profile as CandidateProfile;
+    if (
+      b.mode !== 'simulation' &&
+      (!b.approved ||
+        !current ||
+        current.revision !== b.revision ||
+        JSON.stringify(current.profile) !== JSON.stringify(profile))
+    )
+      throw Error('approval_changed');
+    const applications = new Map<string, Application>(
+      (current?.applications ?? []).map((a: Application) => [a.id, a]),
+    );
+    const version = documentVersion('profile', JSON.stringify(profile || {}));
+    db.prepare('insert into campaigns values(?,?,?,?,?,?)').run(
+      id,
+      'active',
+      now,
+      b.digest,
+      version,
+      b.start + 30 * day,
+    );
+    const excluded: string[] = [];
+    let count = 0;
+    for (const [index, item] of b.items.entries()) {
+      const parsed = message.safeParse(item),
+        m = parsed.success ? parsed.data : null;
+      const a = m ? applications.get(m.id) : undefined;
+      const mode = b.mode === 'mixed' ? m?.channel || 'web' : b.mode;
+      const ref = m && posting(m.url)?.api;
+      const identity = m ? ref || 'employer:' + fold(m.company) : '';
+      let reason = m ? eligible(m, a, mode, profile) : 'invalid';
+      const legacy = m ? hash([m.to, m.company, m.subject].join('|').toLowerCase()) : '';
+      if (
+        !reason &&
+        m &&
+        db
+          .prepare(
+            `select 1 from tasks where (identity=? or application=? or (campaign='v1' and identity=?)) and
+ ((?='simulation' and mode='simulation' and (state in ('attente','préparation','prêt') or campaign=?)) or
+ (?<>'simulation' and mode<>'simulation' and (state in ('attente','préparation','prêt','envoi engagé','prérempli','incertain','intervention') or
+ (state in ('accepté SMTP','confirmé web','confirmé manuellement','envoyé') and (?=1 or updated>?)))))`,
+          )
+          .get(identity, m.id, legacy, mode, id, mode, +!!ref, now - cooldown * day)
+      )
+        reason = 'duplicate';
+      const state = reason === 'duplicate' ? 'doublon' : reason ? 'exclu' : 'attente';
+      if (reason) excluded.push(reason);
+      else count++;
+      const packet =
+        m && !reason
+          ? JSON.stringify({
+              ...m,
+              profile,
+              snapshot: freeze(a),
+              proof: a
+                ? {
+                    type: a.detectedEmail === m.to ? 'détectée et validée' : 'saisie validée',
+                    source: a.offerUrl || a.website,
+                    at: now,
+                    excerpt: (a.description || '').slice(0, 240),
+                    restrictions: a.emailOptOut,
+                  }
+                : undefined,
+            })
+          : null;
+      const result = db
+        .prepare(
+          `insert into tasks(campaign,application,identity,mode,company,due,state,reason,phase,updated,letter,payload,bucket) values(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          id,
+          m?.id ?? null,
+          identity,
+          mode,
+          m?.company ?? '',
+          b.start,
+          state,
+          reason,
+          'validation',
+          now,
+          m ? documentVersion('letter', m.letter) : null,
+          packet,
+          Math.floor(index / 50),
+        );
+      db.prepare('insert into history(job,state,reason,phase,at) values(?,?,?,?,?)').run(
+        result.lastInsertRowid,
+        state,
+        reason,
+        'validation',
+        now,
+      );
+    }
+    if (!count) db.prepare("update campaigns set state='terminée' where id=?").run(id);
+    return { id, count, excluded };
+  });
+}
+export function quota() {
+  const now = Date.now();
+  const charges = db
+    .prepare("select charged from tasks where mode='smtp' and charged>? order by charged")
+    .all(now - day);
+  const reserved = Number(
+    db
+      .prepare("select count(*) n from tasks where mode='smtp' and owner is not null and charged is null")
+      .get()?.n,
+  );
+  const used = charges.length;
+  return {
+    limit,
+    used,
+    reserved,
+    remaining: Math.max(0, limit - used - reserved),
+    next: used >= limit ? Number(charges[used - limit].charged) + day : now + 1000,
+  };
+}
+export function control(id: string, action: string) {
+  transaction(() => {
+    const ids =
+      id === 'all'
+        ? db
+            .prepare("select id from campaigns where state in ('active','pause')")
+            .all()
+            .map((r) => String(r.id))
+        : [id];
+    for (const key of ids) {
+      const plan = getPlan(key);
+      if (!plan || !['active', 'pause'].includes(String(plan.state))) continue;
+      const target = action === 'stop' ? 'arrêtée' : action === 'pause' ? 'pause' : 'active';
+      db.prepare('update campaigns set state=? where id=?').run(target, key);
+      for (const r of db
+        .prepare("select id from tasks where campaign=? and (state='attente' or owner is not null)")
+        .all(key)) {
+        const t = task(Number(r.id));
+        if (action === 'stop' && !t.owner) record(t.id, 'annulé', 'stop', 'control');
+        else
+          db.prepare('insert into history(job,state,reason,phase,at) values(?,?,?,?,?)').run(
+            t.id,
+            t.state,
+            target,
+            'control',
+            Date.now(),
+          );
+      }
+    }
+  });
+}
+function reserve() {
+  return transaction(() => {
+    const now = Date.now();
+    for (const r of db.prepare('select id from tasks where lease<=?').all(now)) {
+      const t = task(Number(r.id)),
+        stopped = getPlan(t.campaign).state === 'arrêtée';
+      record(t.id, t.exposed ? 'incertain' : stopped ? 'annulé' : 'attente', 'lease_expired', t.phase);
+    }
+    const q = quota();
+    if (!q.remaining) {
+      for (const r of db
+        .prepare("select id from tasks where state='attente' and mode='smtp' and due<=?")
+        .all(now)) {
+        db.prepare('update tasks set due=? where id=?').run(q.next, r.id);
+        record(Number(r.id), 'attente', 'quota', 'smtp');
+      }
+    }
+    const found = db
+      .prepare(
+        `select t.id from tasks t join campaigns c on c.id=t.campaign where c.state='active' and t.state='attente' and t.owner is null and t.due<=? order by t.due,t.id limit 1`,
+      )
+      .get(now);
+    if (!found) return;
+    const owner = randomUUID(),
+      id = Number(found.id);
+    db.prepare('update tasks set owner=?,attempts=attempts+1 where id=?').run(owner, id);
+    db.prepare("insert into attempts values(?,?,?,null,'préparation')").run(owner, id, now);
+    record(id, 'préparation', '', 'preflight', false);
+    return task(id);
+  });
+}
+type Guard = (phase: string) => void;
+type Outcome = { state: string; reason: string } | void;
+class Halt extends Error {}
+export function worker(
+  dispatch: (m: Message, cv: Buffer, simulate: boolean, guard: Guard, web: boolean) => Promise<Outcome>,
+) {
+  return async () => {
+    const row = reserve();
+    if (!row) return;
+    const id = row.id,
+      m: Message = JSON.parse(row.payload);
+    function guard(phase: string) {
+      transaction(() => {
+        const t = task(id),
+          plan = getPlan(t.campaign);
+        if (t.owner !== row!.owner || t.lease <= Date.now()) throw new Halt('lease_expired');
+        if (plan.state !== 'active') throw new Halt('paused');
+        if (Number(plan.expires) <= Date.now() || (m.deadline && m.deadline <= Date.now()))
+          throw new Halt('expired');
+        if (cv()?.digest !== plan.digest) throw new Halt('cv_changed');
+        if (t.mode !== 'simulation') {
+          const current = workspace();
+          if (
+            !current ||
+            hash('profile' + JSON.stringify(current.profile)) !== plan.profile ||
+            freeze(current.applications.find((a: Application) => a.id === m.id)) !== m.snapshot
+          )
+            throw new Halt('approval_changed');
+        }
+        const final = ['smtp', 'submit'].includes(phase);
+        const effect = final || ['fill', 'upload', 'next'].includes(phase);
+        if (effect)
+          db.prepare(
+            'update tasks set exposed=1,committed=max(committed,?),charged=case when ? then ? else charged end where id=?',
+          ).run(+final, +(phase === 'smtp'), Date.now(), id);
+        record(id, final ? 'envoi engagé' : 'prêt', '', phase, false);
+      });
+    }
+    try {
+      guard('ready');
+      const result = await dispatch(m, cv()!.pdf, row.mode === 'simulation', guard, row.mode === 'web');
+      transaction(() => {
+        const t = task(id);
+        if (t.owner !== row.owner) return;
+        const state =
+          result?.state ??
+          (row.mode === 'simulation' ? 'simulé' : t.committed ? 'accepté SMTP' : 'intervention');
+        record(id, state, result?.reason || '', t.phase);
+      });
+    } catch (e) {
+      transaction(() => {
+        const t = task(id);
+        if (t.owner !== row.owner) return;
+        const x = e as { code?: string; responseCode?: number; command?: string };
+        const status = x.responseCode || 0;
+        const dns = x.code === 'EDNS',
+          auth = x.code === 'EAUTH' || status === 535;
+        const temporary = status >= 400 && status < 500;
+        const known =
+          dns || auth || temporary || status >= 500 || x.command === 'CONN' || x.code === 'ECONNECTION';
+        const safe = !t.exposed || (t.mode === 'smtp' && known);
+        const plan = getPlan(row.campaign);
+        if (safe) db.prepare('update tasks set exposed=0,committed=0,charged=null where id=?').run(id);
+        const reason =
+          e instanceof Halt
+            ? e.message
+            : dns
+              ? 'dns'
+              : auth
+                ? 'auth'
+                : temporary
+                  ? 'temporary'
+                  : status >= 500
+                    ? 'refused'
+                    : x.code === 'PDF'
+                      ? 'pdf'
+                      : x.code === 'CONFIG'
+                        ? 'config'
+                        : x.code === 'CLOSED'
+                          ? 'expired'
+                          : x.code === 'CONTACT'
+                            ? 'refused'
+                            : safe
+                              ? 'connection'
+                              : 'unknown';
+        if (!safe) return record(id, 'incertain', reason, t.phase);
+        if (plan.state === 'arrêtée') return record(id, 'annulé', 'stop', t.phase);
+        if (reason === 'expired') return record(id, 'expiré', reason, t.phase);
+        if (
+          reason === 'paused' ||
+          (!auth && (dns || temporary || x.command === 'CONN') && row.attempts < 3)
+        ) {
+          db.prepare('update tasks set due=? where id=?').run(
+            Date.now() + Math.floor((30000 + Math.random() * 15000) * 2 ** Math.min(3, row.attempts)),
+            id,
+          );
+          return record(id, 'attente', reason, t.phase);
+        }
+        record(id, e instanceof Halt ? 'intervention' : 'erreur avant transmission', reason, t.phase);
+      });
+    }
+  };
+}
+const fields =
+  't.id,t.application,t.campaign,t.mode,t.due,t.state,t.reason,t.phase,t.attempts,t.updated,t.company,t.exposed,c.state as status';
+export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0]) {
+  app.get('/api/workspace', (_, res) => res.json(workspace()));
+  app.post('/api/workspace', (req, res) => {
+    try {
+      const value = readBackup(JSON.stringify({ ...req.body, version: 1 }));
+      if (
+        !value.applications ||
+        new Set(value.applications.map((a) => a.id)).size !== value.applications.length
+      )
+        throw Error();
+      const revision = sync(
+        { ...value, applications: value.applications, preferences: req.body.preferences },
+        req.body.base,
+      );
+      res.json({ revision, count: value.applications.length });
+    } catch {
+      res.status(409).json({ error: 'Sauvegarde différente ou invalide. Vérifie la copie dans Sessions.' });
+    }
+  });
   app.get('/api/queue', (_, res) =>
     res.json(
-      db.prepare('SELECT id,application,mode,due,state,attempts,updated FROM queue ORDER BY id DESC').all(),
+      db
+        .prepare('select ' + fields + ' from tasks t join campaigns c on c.id=t.campaign order by t.id desc')
+        .all(),
     ),
   );
-  app.get('/api/events', (_, res) =>
-    res.json(db.prepare('SELECT * FROM events ORDER BY rowid DESC LIMIT 100').all()),
-  );
-  app.post('/api/stop', (_, res) => {
-    for (const row of db.prepare("SELECT id FROM queue WHERE state='attente'").all())
-      record(Number(row.id), 'annulé');
+  app.get('/api/events', (req, res) => {
+    const cursor = z.coerce.number().int().nonnegative().catch(0).parse(req.query.after);
+    const events = db.prepare('select * from history where seq>? order by seq limit 200').all(cursor);
+    const ids = [...new Set(events.map((e) => Number(e.job)))];
+    const tasks = ids.length
+      ? db
+          .prepare(
+            'select ' +
+              fields +
+              ' from tasks t join campaigns c on c.id=t.campaign where t.id in (' +
+              ids.map(() => '?').join(',') +
+              ')',
+          )
+          .all(...ids)
+      : [];
+    res.json({ tasks, events, cursor: events.at(-1)?.seq ?? cursor, quota: quota() });
+  });
+  app.get('/api/sessions/:id/diagnostic', (req, res) => {
+    res
+      .attachment('diagnostic.json')
+      .json(
+        db
+          .prepare(
+            `select t.id,t.mode,h.state,h.reason,h.phase,h.at-c.started as elapsed,h.correlation from history h join tasks t on h.job=t.id join campaigns c on t.campaign=c.id where c.id=? order by seq`,
+          )
+          .all(req.params.id),
+      );
+  });
+  app.post('/api/sessions/:id/:action', (req, res) => {
+    const { id, action } = req.params;
+    if (!['pause', 'resume', 'stop'].includes(action)) return void res.sendStatus(400);
+    control(id, action);
     res.sendStatus(204);
   });
-  app.post('/api/queue', (req, res, next) => {
-    const parsed = campaign.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Vérifie le profil, les adresses, les lettres et la date.' });
-      return;
-    }
-    const { mode, items, start, approved, digest } = parsed.data;
+  app.post('/api/tasks/:id/resolve', (req, res) => {
+    const t = task(Number(req.params.id));
     if (
-      mode === 'smtp' &&
-      (!approved || !process.env.SMTP_PASS || !process.env.SMTP_HOST || !process.env.SMTP_USER)
-    ) {
-      res.sendStatus(403);
-      return;
-    }
-    if (cv()?.digest !== digest) {
-      res.status(409).json({ error: 'CV manquant ou modifié. Recharge la page.' });
-      return;
-    }
-    db.exec('BEGIN IMMEDIATE');
+      !t ||
+      !['intervention', 'incertain', 'prérempli'].includes(t.state) ||
+      !['sent', 'clear'].includes(req.body.action) ||
+      req.body.verified !== true
+    )
+      return void res.sendStatus(409);
+    transaction(() =>
+      record(t.id, req.body.action === 'sent' ? 'confirmé manuellement' : 'annulé', 'manual', 'review'),
+    );
+    res.sendStatus(204);
+  });
+  app.post('/api/stop', (_, res) => {
+    control('all', 'stop');
+    res.sendStatus(204);
+  });
+  app.post('/api/queue', (req, res) => {
+    const p = input.safeParse(req.body);
+    if (!p.success) return void res.status(400).json({ error: 'Lot ou échéance invalide.', code: 'invalid' });
+    const b = p.data;
+    if (
+      b.mode !== 'simulation' &&
+      (!b.approved ||
+        (b.mode !== 'web' && (!process.env.SMTP_PASS || !process.env.SMTP_HOST || !process.env.SMTP_USER)))
+    )
+      return void res.status(403).json({ error: 'Configuration ou autorisation manquante.', code: 'config' });
     try {
-      let count = 0;
-      for (const m of items) {
-        const key = createHash('sha256')
-          .update([m.to, m.company, m.subject].join('|').toLowerCase())
-          .digest('hex');
-        if (
-          db
-            .prepare(
-              "SELECT 1 FROM queue WHERE mode=? AND (fingerprint=? OR application=?) AND state IN ('attente','en cours','envoyé','incertain')",
-            )
-            .get(mode, key, m.id)
-        )
-          continue;
-        const row = db
-          .prepare(
-            "INSERT INTO queue(application,fingerprint,mode,due,state,payload,digest,updated) VALUES(?,?,?,?,'attente',?,?,?)",
-          )
-          .run(m.id, key, mode, start, JSON.stringify(m), digest, Date.now());
-        record(Number(row.lastInsertRowid), 'attente');
-        count++;
-      }
-      db.exec('COMMIT');
-      res.json({ count });
+      const result = enqueue(b);
+      res.json(b.requestId ? result : { count: result.count });
     } catch (e) {
-      db.exec('ROLLBACK');
-      next(e);
+      res
+        .status(409)
+        .json({
+          error: 'CV, profil ou sélection modifiés. Vérifie puis valide à nouveau.',
+          code: e instanceof Error && e.message === 'cv_changed' ? 'cv_changed' : 'approval_changed',
+        });
     }
   });
+  const tick = worker(dispatch);
   let busy = false;
-  async function tick() {
+  setInterval(async () => {
     if (busy) return;
-    const sent = db
-      .prepare(
-        "SELECT count(*) n FROM queue WHERE mode='smtp' AND state IN ('envoyé','incertain') AND updated>?",
-      )
-      .get(Date.now() - 86400000);
-    const allow = Number(sent?.n) < Number(process.env.SMTP_DAILY_LIMIT || 5);
-    const row = db
-      .prepare(
-        "SELECT * FROM queue WHERE state='attente' AND due<=? AND (mode='simulation' OR ?=1) ORDER BY due,id LIMIT 1",
-      )
-      .get(Date.now(), Number(allow));
-    if (!row) return;
-    const id = Number(row.id),
-      document = cv();
-    if (!document || document.digest !== row.digest) {
-      record(id, 'CV modifié');
-      return;
-    }
     busy = true;
     try {
-      db.prepare('UPDATE queue SET attempts=attempts+1 WHERE id=?').run(id);
-      record(id, 'en cours');
-      await dispatch(JSON.parse(String(row.payload)), document.pdf, row.mode === 'simulation');
-      record(id, row.mode === 'simulation' ? 'simulé' : 'envoyé');
-    } catch (e) {
-      const code = (e as { code?: string }).code;
-      if (code === 'EDNS' || code === 'ECONNECTION') {
-        if (Number(row.attempts) < 2) {
-          db.prepare('UPDATE queue SET due=?,payload=? WHERE id=?').run(Date.now() + 60000, row.payload, id);
-          record(id, 'attente');
-        } else record(id, 'échec');
-      } else record(id, 'incertain');
+      await tick();
+    } catch {
+      console.error('Worker indisponible');
     } finally {
       busy = false;
     }
-  }
-  setInterval(() => tick().catch(() => console.error('Erreur worker')), 2000).unref();
+  }, 750).unref();
 }

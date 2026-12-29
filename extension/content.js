@@ -2,33 +2,6 @@
   if (window.__candidatureFlowInstalled) return;
   window.__candidatureFlowInstalled = true;
 
-  const normalize = (value) =>
-    (value || '')
-      .toString()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase();
-  const words = (element) => {
-    const id = element.id
-      ? document.querySelector(`label[for="${CSS.escape(element.id)}"]`)?.innerText || ''
-      : '';
-    const parentLabel = element.closest('label')?.innerText || '';
-
-    return normalize(
-      [
-        element.getAttribute('aria-label'),
-        element.getAttribute('placeholder'),
-        element.getAttribute('name'),
-        element.id,
-        element.getAttribute('autocomplete'),
-        id,
-        parentLabel,
-      ]
-        .filter(Boolean)
-        .join(' '),
-    );
-  };
-
   const setValue = (element, value) => {
     if (!value || element.disabled || element.readOnly) return false;
     const current = (element.value || '').trim();
@@ -58,8 +31,21 @@
 
     const manual = [];
     const supplied = new Set();
+    const forms = [...document.forms].filter((f) =>
+      f.querySelector(
+        'input[type=file],input[autocomplete=given-name],input[name*=first i],input[name*=prenom i],textarea[name*=cover i]',
+      ),
+    );
+    if (
+      (document.forms.length && forms.length !== 1) ||
+      document.querySelector('[data-sitekey],iframe[src*=captcha i],[class*=captcha i]')
+    ) {
+      sendResponse({ message: 'Formulaire ambigu ou contrôle de sécurité.' });
+      return true;
+    }
+    const root = forms[0] || document;
     const fields = [
-      ...document.querySelectorAll(
+      ...root.querySelectorAll(
         'input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select',
       ),
     ];
@@ -72,22 +58,27 @@
         getComputedStyle(element).visibility !== 'visible'
       )
         continue;
-      const descriptor = words(element);
-      if (
-        /captcha|consent|agree|salary|salaire|visa|autorisation|password|mot de passe|engagement|reference|emergency|manager|supervisor/.test(
-          descriptor,
-        ) ||
-        ['checkbox', 'radio', 'password'].includes(element.type)
-      ) {
-        manual.push('validation');
+      if (element.closest('header,nav,[role=search]')) continue;
+      const key = globalThis.classifyFlowField(
+        [
+          element.name,
+          element.id,
+          element.placeholder,
+          element.autocomplete,
+          element.getAttribute('aria-label'),
+          element.getAttribute('formcontrolname'),
+          element.getAttribute('data-testid'),
+          ...[...(element.labels || [])].map((l) => l.innerText),
+        ],
+        element.type,
+      );
+      if (key === 'sensitive' || key === 'unknown' || key === 'optional') {
+        if (element.required || key === 'sensitive') manual.push('validation');
         continue;
       }
       if (element.type === 'file') {
-        const cv = /\bcv\b|resume|curriculum/.test(descriptor);
-        const cover = /cover.?letter|motivation/.test(descriptor);
-        const key = cv ? 'cv' : 'cover';
         const data = message[key];
-        if (cv === cover || !data || supplied.has(key)) {
+        if (!data || supplied.has(key)) {
           manual.push('document');
           continue;
         }
@@ -103,20 +94,15 @@
         filled++;
         continue;
       }
-      if (!['text', 'email', 'tel', 'textarea', 'search'].includes(element.type)) continue;
-      if (!descriptor) continue;
-      let value = '';
-      if (/e-?mail|courriel/.test(descriptor)) value = profile.email;
-      else if (/telephone|phone|mobile|tel\b/.test(descriptor)) value = profile.phone;
-      else if (/first.?name|given.?name|prenom/.test(descriptor)) value = firstName;
-      else if (/last.?name|family.?name|surname|nom de famille/.test(descriptor)) value = lastName;
-      else if (/full.?name|your.?name|candidate.?name|nom complet/.test(descriptor)) value = profile.name;
-      else if (/city|ville|localite/.test(descriptor)) value = profile.city;
-      else if (
-        /cover.?letter|motivation|lettre|lettre de candidature/.test(descriptor) &&
-        element instanceof HTMLTextAreaElement
-      )
-        value = letter;
+      const value = {
+        first: firstName,
+        last: lastName,
+        name: profile.name,
+        email: profile.email,
+        phone: profile.phone,
+        city: profile.city,
+        letter,
+      }[key];
       if (setValue(element, value)) filled += 1;
     }
 

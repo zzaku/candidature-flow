@@ -1,393 +1,476 @@
 import { chromium, type Page } from 'playwright-core';
 import { posting } from '../shared/posting.js';
 import type { CandidateProfile } from '../src/types.js';
-import { db } from './store.js';
-
+import '../extension/fields.js';
+declare global {
+  var classifyFlowField: (attributes: string[], type: string) => string;
+}
 type Packet = {
-  uuid?: string;
   url: string;
+  uuid?: string;
   profile: CandidateProfile;
   letter: string;
   cv: Buffer;
   cover: Buffer;
+  guard?: (phase: string) => void;
 };
-const active = new Set<string>();
-export function allowed(url: string) {
-  return (
-    !!posting(url) &&
-    (process.env.AUTHORIZED_APPLICATION_URLS || '')
-      .split(',')
-      .map((x) => x.trim())
-      .includes(url)
-  );
+type Outcome = { reason: string; confirmed?: boolean; uncertain?: boolean; filled?: boolean };
+const challenge =
+  'iframe[src*="captcha" i],[class*="captcha" i],[id*="captcha" i],[data-sitekey],input[type=password]';
+const selector = 'input:not([type=hidden],[type=button],[type=submit]),textarea,select';
+const root = 'form[data-flow-root]';
+const submit = root + ' button[type=submit]';
+const portals = {
+  'jobs.lever.co': /thank you for applying|your application has been submitted|merci pour votre candidature/i,
+  'jobs.smartrecruiters.com':
+    /your application has been submitted|merci pour votre candidature|we have received your application/i,
+  'boards.greenhouse.io':
+    /thank you for applying|application has been received|merci pour votre candidature/i,
+  'job-boards.greenhouse.io':
+    /thank you for applying|application has been received|merci pour votre candidature/i,
+};
+export function sameReference(link: string, initial: string, uuid?: string) {
+  const a = posting(initial);
+  if (!a) return false;
+  try {
+    const u = new URL(link),
+      base = new URL(initial);
+    if (u.origin !== base.origin || u.username || u.password) return false;
+    return (
+      posting(link)?.api === a.api ||
+      !!(
+        uuid &&
+        /^[a-f0-9-]{32,36}$/i.test(uuid) &&
+        base.hostname === 'jobs.smartrecruiters.com' &&
+        u.pathname === '/oneclick-ui/company/' + base.pathname.split('/')[1] + '/publication/' + uuid
+      )
+    );
+  } catch {
+    return false;
+  }
 }
-export async function fillWeb(page: Page, p: Packet) {
-  const origin = new URL(p.url).origin;
+export function allowed(url: string) {
+  return (process.env.AUTHORIZED_APPLICATION_URLS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .includes(url);
+}
+function safe(page: Page, p: Packet) {
+  return sameReference(page.url(), p.url, p.uuid) && (!p.guard || allowed(page.url()));
+}
+async function inspect(page: Page) {
+  return page.evaluate((selector) => {
+    const forms = [...document.forms].filter(
+      (f) =>
+        !f.closest('header,nav,[role=search]') &&
+        !/newsletter|search|subscribe/i.test(f.id + ' ' + f.name + ' ' + f.getAttribute('role')),
+    );
+    const plausible = forms.filter((f) =>
+      [...f.querySelectorAll(selector)].some(
+        (x) =>
+          x.getAttribute('type') === 'file' ||
+          /name|prenom|\bnom\b|lettre|resume|cover|phone|telephone/i.test(
+            [...x.attributes].map((a) => a.value).join(' ') + (x.closest('label')?.innerText || ''),
+          ),
+      ),
+    );
+    document.querySelectorAll('[data-flow-root],[data-flow-index]').forEach((x) => {
+      x.removeAttribute('data-flow-root');
+      x.removeAttribute('data-flow-index');
+    });
+    const f =
+      plausible.length === 1
+        ? plausible[0]
+        : forms.length === 1 &&
+            forms[0].querySelector('input[type=email],input[name=email]') &&
+            forms[0].querySelector('button[type=button]')
+          ? forms[0]
+          : null;
+    if (!f) return [];
+    f.dataset.flowRoot = 'yes';
+    return [...f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(selector)]
+      .filter(
+        (el) =>
+          !el.disabled &&
+          (el.type === 'file' ||
+            (el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')),
+      )
+      .map((el, i) => {
+        el.dataset.flowIndex = String(i);
+        const attrs = [
+          'aria-label',
+          'role',
+          'placeholder',
+          'name',
+          'id',
+          'autocomplete',
+          'formcontrolname',
+          'data-test',
+          'data-testid',
+        ].map((k) => el.getAttribute(k) || '');
+        const labels = [...(el.labels || [])].map((l) => l.innerText);
+        const aria = (el.getAttribute('aria-labelledby') || '')
+          .split(' ')
+          .map((id) => document.getElementById(id)?.textContent || '');
+        return {
+          attrs: [...attrs, ...labels, ...aria],
+          type: el.type,
+          required:
+            el.required || el.getAttribute('aria-required') === 'true' || labels.some((l) => l.includes('*')),
+          value: el.value,
+          readOnly: 'readOnly' in el && el.readOnly,
+          key: el.dataset.flowField || el.dataset.flowDoc,
+          index: i,
+        };
+      });
+  }, selector);
+}
+const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+async function fill(page: Page, p: Packet) {
+  let count = 0,
+    reason = '';
+  if (!safe(page, p) || (await page.locator(challenge).count())) return { count, reason: 'destination' };
   const parts = p.profile.name.trim().split(/\s+/);
-  const values = {
-    email: p.profile.email,
-    phone: p.profile.phone,
+  const values: Record<string, string> = {
     first: parts[0],
     last: parts.slice(1).join(' '),
     name: p.profile.name,
+    email: p.profile.email,
+    phone: p.profile.phone,
     city: p.profile.city,
     letter: p.letter,
   };
-  const mapped = await page.locator('input,textarea').evaluateAll(
-    (nodes, { values, origin }) => {
-      if (location.origin !== origin) return { count: 0, files: [] as string[] };
-      const files: string[] = [];
-      let count = 0;
-      const used = new Set<string>();
-      for (const el of nodes as (HTMLInputElement | HTMLTextAreaElement)[]) {
-        if (
-          el.disabled ||
-          el.readOnly ||
-          el.value ||
-          (el.type !== 'file' &&
-            (!el.getClientRects().length || getComputedStyle(el).visibility === 'hidden'))
-        )
-          continue;
-        const label = [
-          el.getAttribute('formcontrolname'),
-          el.getAttribute('data-test'),
-          el.getAttribute('data-testid'),
-          el
-            .getAttribute('aria-labelledby')
-            ?.split(' ')
-            .map((id) => document.getElementById(id)?.textContent)
-            .join(' '),
-          el.name,
-          el.id,
-          el.autocomplete,
-          el.placeholder,
-          el.getAttribute('aria-label'),
-          ...[...(el.labels ?? [])].map((l) => l.innerText),
-        ]
-          .join(' ')
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase()
-          .trim();
-        if (
-          /consent|captcha|password|salary|salaire|referr|reference|manager|ancien|visa|engagement|emergency|supervisor|current.company|employeur|recruiter/.test(
-            label,
-          )
-        )
-          continue;
-        const key =
-          el.type === 'file'
-            ? /resume|curriculum|\bcv\b/.test(label)
-              ? 'cv'
-              : /cover|motivation/.test(label)
-                ? 'cover'
-                : ''
-            : !['text', 'tel', 'email', 'textarea'].includes(el.type)
-              ? ''
-              : /first.?name|given.?name|prenom/.test(label)
-                ? 'first'
-                : /last.?name|family.?name|surname|nom de famille|^nom$/.test(label)
-                  ? 'last'
-                  : /full.?name|nom complet|candidate.?name/.test(label)
-                    ? 'name'
-                    : /e.?mail|courriel/.test(label)
-                      ? 'email'
-                      : /telephone|phone|mobile|\btel\b/.test(label)
-                        ? 'phone'
-                        : /\bcity\b|\bville\b/.test(label)
-                          ? 'city'
-                          : el.type === 'textarea' &&
-                              /cover.?letter|lettre de motivation|message to (the )?hiring|message pour le recruteur|message a l.equipe de recrutement/.test(
-                                label,
-                              )
-                            ? 'letter'
-                            : '';
-        if (!key || (used.has(key) && !(key === 'email' && /confirm|verif/.test(label)))) continue;
-        used.add(key);
-        if (key === 'cv' || key === 'cover') {
-          el.setAttribute('data-flow-doc', key);
-          files.push(key);
+  const fields = await inspect(page);
+  if (!fields.length) return { count, reason: 'ambiguous' };
+  const used = new Set<string>();
+  for (const field of fields) {
+    const key = globalThis.classifyFlowField(field.attrs, field.type);
+    const el = page.locator(root + ' [data-flow-index="' + field.index + '"]');
+    if (key === 'optional' && !field.required) continue;
+    if (['unknown', 'sensitive', 'optional'].includes(key)) {
+      reason = 'validation';
+      continue;
+    }
+    if (used.has(key) && !(key === 'email' && /confirm|verif/i.test(field.attrs.join(' ')))) {
+      reason = 'ambiguous';
+      continue;
+    }
+    used.add(key);
+    if (!safe(page, p) || (await page.locator(challenge).count())) return { count, reason: 'captcha' };
+    if (field.type === 'file') {
+      if (field.value) {
+        if (field.key !== key) reason = 'conflict';
+        continue;
+      }
+      const buffer = key === 'cv' ? p.cv : p.cover;
+      if (!buffer) {
+        reason = 'validation';
+        continue;
+      }
+      p.guard?.('upload');
+      await el.setInputFiles(
+        { name: key === 'cv' ? 'CV.pdf' : 'Lettre.pdf', mimeType: 'application/pdf', buffer },
+        { timeout: 4000 },
+      );
+      await page
+        .locator('[aria-busy=true],progress:not([value]),[role=progressbar]')
+        .first()
+        .waitFor({ state: 'hidden', timeout: 8000 });
+      if (
+        !(await el.evaluate((e, size) => (e as HTMLInputElement).files?.[0]?.size === size, buffer.length))
+      ) {
+        reason = 'validation';
+        continue;
+      }
+      await el.evaluate((e, k) => (e.dataset.flowDoc = k), key);
+      count++;
+      continue;
+    }
+    const value = values[key];
+    if (!value) {
+      reason = 'validation';
+      continue;
+    }
+    if (!field.value && !field.readOnly) {
+      if (await el.inputValue()) return { count, reason: 'conflict' };
+      p.guard?.('fill');
+      if (field.type === 'select-one') {
+        const options = await el.locator('option').allTextContents();
+        const matching = options.filter((s) => norm(s) === norm(value));
+        if (matching.length !== 1) {
+          reason = 'validation';
           continue;
         }
-        if (!values[key]) continue;
-        const proto =
-          el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, values[key]);
-        el.setAttribute('data-flow-field', key);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        count++;
+        await el.selectOption({ label: matching[0] });
+      } else {
+        await el.fill(value, { timeout: 3500 });
+        if (key === 'city' && (await el.getAttribute('role')) === 'combobox') {
+          const option = page.getByRole('option', { name: value, exact: true });
+          await option.first().waitFor({ timeout: 3000 });
+          if ((await option.count()) !== 1) return { count, reason: 'ambiguous' };
+          await option.click();
+        }
       }
-      return { count, files };
-    },
-    { values, origin },
-  );
-  for (const key of mapped.files) {
-    if (!samePosting(page, p) || (await page.locator(challenge).count())) break;
-    const el = page.locator('[data-flow-doc="' + key + '"]');
-    if ((await el.count()) !== 1 || (await el.inputValue())) continue;
-    await el.setInputFiles(
-      {
-        name: key === 'cv' ? 'CV.pdf' : 'Lettre.pdf',
-        mimeType: 'application/pdf',
-        buffer: key === 'cv' ? p.cv : p.cover,
-      },
-      { timeout: 3500 },
-    );
-    mapped.count++;
+      count++;
+    }
+    const actual =
+      field.type === 'select-one' ? await el.locator('option:checked').innerText() : await el.inputValue();
+    if (norm(actual) !== norm(value)) {
+      reason = 'conflict';
+      continue;
+    }
+    await el.evaluate((e, k) => (e.dataset.flowField = k), key);
   }
-  return mapped.count;
+  return { count, reason };
 }
-export async function canSubmit(page: Page, url: string, evidence = new Set<string>()) {
-  if (!allowed(url) || page.url() !== url) return false;
-  return page.evaluate(
-    (previous) => {
+export async function fillWeb(page: Page, p: Packet) {
+  return (await fill(page, p)).count;
+}
+export async function decision(page: Page, url: string, evidence = new Set<string>(), uuid?: string) {
+  if (!sameReference(page.url(), url, uuid) || !allowed(url) || !allowed(page.url())) return 'destination';
+  if (await page.locator(challenge).count()) return 'captcha';
+  if ((await page.locator(root).count()) !== 1 || (await page.locator(submit).count()) !== 1)
+    return 'ambiguous';
+  const action = await page.locator(root).evaluate((e) => (e as HTMLFormElement).action);
+  if (!sameReference(action, url, uuid) || !allowed(action)) return 'destination';
+  return page.locator(root).evaluate(
+    (form, previous) => {
+      const f = form as HTMLFormElement,
+        b = f.querySelector<HTMLButtonElement>('button[type=submit]')!;
       if (
-        document.querySelector(
-          'iframe,[class*="captcha" i],[id*="captcha" i],input[type=checkbox],input[type=radio],select,[role=checkbox],[role=combobox],input[type=password]',
+        f.method !== 'post' ||
+        b.disabled ||
+        b.hasAttribute('formaction') ||
+        b.hasAttribute('formtarget') ||
+        b.hasAttribute('formmethod') ||
+        f.target ||
+        !b.getClientRects().length ||
+        !/^(submit application|envoyer ma candidature)$/i.test(b.innerText.trim()) ||
+        f.querySelectorAll('button:not([type=button]),input[type=submit]').length !== 1
+      )
+        return 'ambiguous';
+      if (
+        !f.checkValidity() ||
+        f.querySelector(
+          'iframe,input[type=checkbox],input[type=radio],[role=checkbox],[aria-invalid=true],[aria-busy=true],[role=alert]:not(:empty)',
         )
       )
-        return false;
-      const forms = [...document.forms];
-      if (forms.length !== 1) return false;
-      const f = forms[0];
-      const buttons = f.querySelectorAll<HTMLButtonElement>('button[type=submit]');
-      const files = [...f.querySelectorAll<HTMLInputElement>('input[type=file]')];
-      const names =
-        f.querySelector('[data-flow-field=name]') ||
-        (f.querySelector('[data-flow-field=first]') && f.querySelector('[data-flow-field=last]'));
-      return (
-        (!!names || previous.includes('name') || (previous.includes('first') && previous.includes('last'))) &&
-        (!!f.querySelector('[data-flow-field=email]') || previous.includes('email')) &&
-        f.method === 'post' &&
-        new URL(f.action).origin === location.origin &&
-        buttons.length === 1 &&
-        !buttons[0].disabled &&
-        !buttons[0].hasAttribute('formaction') &&
-        /^(submit application|envoyer ma candidature)$/i.test(buttons[0].innerText.trim()) &&
-        f.checkValidity() &&
-        (files.some((x) => x.dataset.flowDoc === 'cv' && x.files?.length) || previous.includes('cv')) &&
-        (files.some((x) => x.dataset.flowDoc === 'cover' && x.files?.length) || previous.includes('cover')) &&
-        [...f.querySelectorAll<HTMLInputElement>('input:not([type=hidden]),textarea')].every(
-          (x) => x.value.trim() && !x.disabled && (x.dataset.flowField || x.dataset.flowDoc),
+        return 'validation';
+      const evidence = new Set(previous);
+      for (const x of [
+        ...f.querySelectorAll<HTMLInputElement>(
+          'input:not([type=hidden],[type=submit],[type=button]),textarea,select',
+        ),
+      ]) {
+        if (x.disabled || (!x.getClientRects().length && x.type !== 'file')) continue;
+        const key = x.dataset.flowField || x.dataset.flowDoc;
+        if (
+          !key &&
+          !x.required &&
+          x.getAttribute('aria-required') !== 'true' &&
+          /linkedin|portfolio|github/i.test(x.name + ' ' + x.id + ' ' + x.getAttribute('aria-label'))
         )
-      );
+          continue;
+        if (!key || !x.value.trim() || (x.type === 'file' && !x.files?.length)) return 'validation';
+        evidence.add(key);
+      }
+      return (evidence.has('name') || (evidence.has('first') && evidence.has('last'))) &&
+        evidence.has('email') &&
+        evidence.has('cv') &&
+        (evidence.has('letter') || evidence.has('cover'))
+        ? ''
+        : 'validation';
     },
     [...evidence],
   );
 }
-const challenge = 'iframe[src*="captcha" i],[class*="captcha" i],[id*="captcha" i],[data-sitekey]';
-function samePosting(page: Page, p: Packet) {
-  const u = new URL(page.url()),
-    base = new URL(p.url);
-  if (u.origin !== base.origin) return false;
-  return (
-    posting(u.href)?.api === posting(p.url)?.api ||
-    !!(
-      p.uuid &&
-      base.hostname === 'jobs.smartrecruiters.com' &&
-      u.pathname === '/oneclick-ui/company/' + base.pathname.split('/')[1] + '/publication/' + p.uuid
-    )
+export async function canSubmit(page: Page, url: string, evidence = new Set<string>()) {
+  return !(await decision(page, url, evidence));
+}
+async function stable(page: Page) {
+  await page.waitForFunction(
+    () => {
+      const w = window as any;
+      const signature =
+        document.body.innerHTML.length + '|' + document.querySelectorAll('input,textarea,select').length;
+      if (w.flowSignature !== signature) {
+        w.flowSignature = signature;
+        w.flowStart = performance.now();
+      }
+      return (
+        performance.now() - w.flowStart > 300 &&
+        !document.querySelector('[aria-busy=true],[role=progressbar]')
+      );
+    },
+    null,
+    { timeout: 6500 },
   );
 }
-const blocked = 'Contrôle de sécurité détecté. Dossier suspendu, termine manuellement dans Chrome.';
-const stopText = 'Traitement arrêté. Vérifie le dossier dans Chrome.';
+const halt = (reason: string) => ({
+  reason,
+  message: reason === 'captcha' ? 'Contrôle de sécurité.' : 'Choix ou validation à compléter dans Chrome.',
+});
 export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
   let total = 0;
-  const seen = new Set<string>();
-  const evidence = new Set<string>();
+  const evidence = new Set<string>(),
+    seen = new Set<string>();
   for (let step = 0; step < 8; step++) {
-    if (signal?.aborted) return { message: stopText };
-    if (!samePosting(page, p))
-      return { message: 'Changement de site ou d’annonce. Vérifie le dossier dans Chrome.' };
-    if (await page.locator(challenge).count()) return { message: blocked };
+    if (signal?.aborted || !safe(page, p)) return halt('destination');
+    if (await page.locator(challenge).count()) return halt('captcha');
     await page
-      .locator('input:not([type=hidden]):visible,textarea:visible,button:visible,a[href*="/apply"]')
+      .locator('form input:not([type=hidden]),form textarea,button:visible,a[href*="/apply"]')
       .first()
-      .waitFor({ timeout: 4500 })
+      .waitFor({ state: 'attached', timeout: 5500 })
       .catch(() => {});
-    if (!samePosting(page, p) || signal?.aborted) return { message: stopText };
-    if (await page.locator(challenge).count()) return { message: blocked };
-    const form = page.locator('input:not([type=hidden]):visible,textarea:visible,input[type=file]');
-    if (!(await form.count())) {
-      const link = page.getByRole('link', {
-        name: /^(postuler|postuler maintenant|apply now|apply for this job|apply)$/i,
-      });
-      if ((await link.count()) === 1) {
-        const href = new URL((await link.getAttribute('href')) || '', page.url());
-        if (
-          href.origin === new URL(p.url).origin &&
-          posting(href.href)?.api === posting(p.url)?.api &&
-          !seen.has(href.href)
-        ) {
-          seen.add(href.href);
-          const response = await page.goto(href.href, { waitUntil: 'domcontentloaded', timeout: 15000 });
-          if (!response?.ok()) return { message: 'Portail inaccessible. Aucun envoi.' };
-          continue;
-        }
-      }
-      const start = page.getByRole('button', {
-        name: /^(postuler|postuler maintenant|apply now|apply for this job|apply)$/i,
-      });
+    if (!safe(page, p)) return halt('destination');
+    await stable(page);
+    if (await page.locator(challenge).count()) return halt('captcha');
+    if (!(await inspect(page)).length) {
+      const start = page
+        .locator('a,button')
+        .filter({ hasText: /^(postuler|postuler maintenant|apply now|apply for this job|apply)$/i });
       if (
-        (await start.count()) === 1 &&
-        (await start.evaluate((b) => !b.closest('form'))) &&
-        !seen.has('start')
-      ) {
-        seen.add('start');
-        await start.click({ timeout: 3000 });
-        await page.waitForTimeout(400);
-        continue;
-      }
-    }
-    for (let pass = 0; pass < 3; pass++) {
-      if (signal?.aborted || !samePosting(page, p)) return { message: stopText };
-      if (await page.locator(challenge).count()) return { message: blocked };
-      const count = await fillWeb(page, p);
-      total += count;
-      if (pass > 0 && !count) break;
-      await page.waitForTimeout(350);
-    }
-    if (signal?.aborted || !samePosting(page, p)) return { message: stopText };
-    if (await page.locator(challenge).count()) return { message: blocked };
-    const controls = page.locator(
-      'input:not([type=hidden]):visible,textarea:visible,select:visible,input[type=file]',
-    );
-    const snapshot = await controls.evaluateAll((nodes) =>
-      nodes.map((node) => {
-        const el = node as HTMLInputElement;
-        return {
-          key: el.dataset.flowField || el.dataset.flowDoc,
-          tag: el.name || el.id || el.type,
-          valid: !!el.value && el.validity.valid,
-        };
-      }),
-    );
-    for (const x of snapshot) if (x.valid && x.key) evidence.add(x.key);
-    const ambiguous = await page
-      .locator(
-        '[role=checkbox]:visible,[role=radio]:visible,[role=combobox]:visible,[contenteditable=true]:visible,iframe:visible,[aria-invalid=true]:visible',
+        (await start.count()) !== 1 ||
+        seen.has('start') ||
+        (await start.evaluate((e) => !!e.closest('form')))
       )
-      .count();
-    const next = page.getByRole('button', {
-      name: /^(suivant|suivante|étape suivante|continuer|next|continue|next step|review application|vérifier ma candidature)$/i,
-    });
-    if (ambiguous || snapshot.some((x) => !x.valid || !x.key))
-      return {
-        message: total + ' champ(s) rempli(s). Réponse, choix ou validation à compléter dans Chrome.',
-      };
-    if ((await next.count()) === 0) {
-      return { total, evidence, steps: step + 1 };
+        return halt('ambiguous');
+      seen.add('start');
+      const href = await start.getAttribute('href');
+      if (href) {
+        const next = new URL(href, page.url()).href;
+        if (!sameReference(next, p.url, p.uuid) || (p.guard && !allowed(next))) return halt('destination');
+        p.guard?.('open');
+        if (!(await page.goto(next, { waitUntil: 'domcontentloaded', timeout: 15000 }))?.ok())
+          return halt('destination');
+      } else {
+        p.guard?.('open');
+        await start.click({ timeout: 3500 });
+        await page.waitForSelector('form', { timeout: 5500 });
+      }
+      continue;
     }
-    const signature = JSON.stringify(snapshot.map((x) => x.tag));
+    let reason = '';
+    for (let i = 0; i < 3; i++) {
+      const result = await fill(page, p);
+      total += result.count;
+      reason = result.reason;
+      if (!result.count) break;
+      await stable(page);
+    }
+    if (reason) return halt(reason);
+    const fields = await inspect(page);
+    for (const x of fields) if (x.key && x.value) evidence.add(x.key);
+    if (!safe(page, p) || (await page.locator(challenge).count())) return halt('captcha');
+    const next = page
+      .locator(root)
+      .getByRole('button', {
+        name: /^(suivant|suivante|étape suivante|continuer|next|continue|next step|review application|vérifier ma candidature)$/i,
+      });
+    if (!(await next.count())) return { total, evidence, steps: step + 1 };
+    const signature = JSON.stringify(fields.map((x) => x.attrs));
     if (
-      !snapshot.length ||
       seen.has(signature) ||
       (await next.count()) !== 1 ||
       !(await next.isEnabled()) ||
       (await next.evaluate(
-        (b) =>
-          (b instanceof HTMLButtonElement && b.type === 'submit' && !!b.form) ||
-          b.hasAttribute('formaction') ||
-          (!!b.closest('form[action]') &&
-            new URL((b.closest('form') as HTMLFormElement).action).origin !== location.origin),
+        (e) =>
+          !(e instanceof HTMLButtonElement) ||
+          e.type !== 'button' ||
+          e.hasAttribute('formaction') ||
+          !e.form?.checkValidity() ||
+          new URL(e.form.action).origin !== location.origin ||
+          !!e.form.querySelector('[aria-invalid=true],[role=checkbox],iframe,button[type=submit]'),
       ))
     )
-      return { message: 'Étape ambiguë. Vérifie la suite dans Chrome.' };
+      return halt('ambiguous');
     seen.add(signature);
-    if (signal?.aborted) return { message: stopText };
+    if (signal?.aborted) return halt('paused');
+    const old = await page.locator(root).evaluate((e) => e.innerHTML);
+    p.guard?.('next');
     await next.click({ timeout: 3500 });
-    await page.waitForTimeout(500);
-  }
-  return { message: 'Limite des étapes atteinte. Termine dans Chrome.' };
-}
-let launch: ReturnType<typeof chromium.launch> | undefined;
-async function browserSession() {
-  if (!launch) {
-    launch = chromium.launch({ channel: 'chrome', headless: false });
-    launch.then(
-      (b) =>
-        b.on('disconnected', () => {
-          launch = undefined;
-          active.clear();
-        }),
-      () => {
-        launch = undefined;
-      },
+    await page.waitForFunction(
+      (old) => document.querySelector('form[data-flow-root]')?.innerHTML !== old,
+      old,
+      { timeout: 6500 },
     );
   }
-  return launch;
+  return halt('ambiguous');
 }
-export async function openWeb(p: Packet, auto: boolean, signal?: AbortSignal) {
-  const ref = posting(p.url);
-  if (!ref || active.has(ref.api))
-    return { message: 'Dossier déjà ouvert ou non compatible. Vérifie Chrome.' };
-  if (auto && !allowed(p.url)) throw Error();
-  if (signal?.aborted) return { message: stopText };
-  active.add(ref.api);
-  let opened = false;
+const active = new Map<string, Page>();
+export async function focus(url: string) {
+  const page = active.get(posting(url)?.api || '');
+  if (!page || page.isClosed()) return false;
+  await page.bringToFront();
+  return true;
+}
+let launch: ReturnType<typeof chromium.launch> | undefined;
+export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Outcome> {
+  page.setDefaultTimeout(6000);
+  const response = await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 18000 });
+  if (!response?.ok() || !safe(page, p)) return { reason: 'destination' };
+  const result = await advance(page, p);
+  if ('message' in result) return { reason: result.reason };
+  if (!auto) return { filled: true, reason: 'review' };
+  const reason = await decision(page, p.url, result.evidence, p.uuid);
+  if (reason) return { reason };
+  const proof = portals[new URL(p.url).hostname as keyof typeof portals];
+  const receipt = page.getByText(proof);
+  if (await receipt.count()) return { reason: 'confirmation' };
+  const target = page.url();
+  const check = await fill(page, p);
+  if (check.count || check.reason || (await decision(page, p.url, result.evidence, p.uuid)))
+    return { reason: 'conflict' };
+  if (page.url() !== target || !safe(page, p) || (await receipt.count())) return { reason: 'destination' };
+  p.guard?.('submit');
   try {
-    const browser = await browserSession();
-    const page = await browser.newPage();
-    page.once('close', () => {
-      active.delete(ref.api);
-      void page
-        .context()
-        .close()
-        .catch(() => {});
-    });
-    opened = true;
-    try {
-      const response = await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 18000 });
-      if (!response?.ok()) {
-        const status = response?.status();
-        await page.close();
-        return {
-          message: 'Portail inaccessible (HTTP ' + status + '). Aucun envoi. Utilise le lien direct.',
-        };
-      }
-      const result = await advance(page, p, signal);
-      if ('message' in result) return { message: result.message };
-      const count = result.total;
-      if (
-        auto &&
-        count &&
-        !signal?.aborted &&
-        samePosting(page, p) &&
-        (await canSubmit(page, p.url, result.evidence))
-      ) {
-        db.exec('CREATE TABLE IF NOT EXISTS web_attempts (url TEXT PRIMARY KEY, created INTEGER)');
-        if (signal?.aborted) return { message: stopText };
-        const lock = db.prepare('INSERT OR IGNORE INTO web_attempts VALUES(?,?)').run(ref.api, Date.now());
-        if (!lock.changes)
-          return { message: 'Tentative précédente détectée. Aucun nouvel envoi automatique.' };
-        await page.locator('form button[type=submit]').click({ timeout: 3000 });
-        const confirmed = await page
-          .getByText(
-            /merci pour votre candidature|your application has been submitted|we have received your application/i,
-          )
-          .first()
-          .waitFor({ timeout: 10000 })
-          .then(
-            () => true,
-            () => false,
-          );
-        return {
-          confirmed,
-          message: confirmed
-            ? 'Réception confirmée sur le site.'
-            : 'Envoi tenté, réception non confirmée. Vérifie Chrome avant toute nouvelle tentative.',
-        };
-      }
-      return {
-        message: count
-          ? count + ' champ(s) rempli(s) en ' + result.steps + ' étape(s). Vérifie et valide dans Chrome.'
-          : 'Formulaire non reconnu. Termine sur le site dans Chrome.',
-      };
-    } catch {
-      return { message: 'Vérifie la fenêtre Chrome. Aucune réception confirmée.' };
-    }
-  } finally {
-    if (!opened) active.delete(ref.api);
-  }
+    const response = page.waitForResponse(
+      (r) =>
+        r.request().method() === 'POST' &&
+        r.ok() &&
+        sameReference(r.url(), p.url, p.uuid) &&
+        allowed(r.url()),
+      { timeout: 12000 },
+    );
+    const [ack] = await Promise.all([
+      response,
+      page.locator(submit).click({ timeout: 3000 }),
+      receipt.first().waitFor({ timeout: 12000 }),
+    ]);
+    if (ack && safe(page, p) && (await receipt.count()) === 1 && (await receipt.isVisible()))
+      return { confirmed: true, reason: '' };
+  } catch {}
+  return { uncertain: true, reason: 'confirmation' };
+}
+export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
+  const ref = posting(p.url);
+  if (!ref || !allowed(p.url) || !p.guard) return { reason: 'destination' };
+  if (active.size >= 4 || active.has(ref.api)) return { reason: 'windows' };
+  launch ??= chromium.launch({ channel: 'chrome', headless: false }).then(
+    (b) => {
+      b.once('disconnected', () => {
+        active.clear();
+        launch = undefined;
+      });
+      return b;
+    },
+    (e) => {
+      launch = undefined;
+      throw e;
+    },
+  );
+  const page = await (await launch).newPage({ serviceWorkers: 'block' });
+  active.set(ref.api, page);
+  page.on('popup', (popup) => void popup.close().catch(() => {}));
+  page.once('close', () => {
+    active.delete(ref.api);
+    void page
+      .context()
+      .close()
+      .catch(() => {});
+  });
+  p.guard('open');
+  const result = await runPage(page, p, auto);
+  if (result.confirmed) await page.close();
+  return result;
 }

@@ -8,7 +8,8 @@
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
     "start": "tsx server/index.ts",
     "typecheck": "tsc -b --pretty && tsc -p tsconfig.server.json",
-    "test": "node --check extension/content.js && node --check extension/popup.js && node --import tsx --test tests/*.test.mjs"
+    "test": "node --check extension/content.js && node --check extension/popup.js && node --import ./tests/offline.mjs --import tsx --test tests/*.test.mjs",
+    "restore": "tsx server/restore.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

@@ -1,0 +1,304 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Application, CandidateProfile, AppConfig } from './types';
+type Job = {
+  id: number;
+  application: string;
+  campaign: string;
+  mode: string;
+  company: string;
+  state: string;
+  reason: string;
+  status: string;
+  phase: string;
+  attempts: number;
+  due: number;
+  updated: number;
+};
+type Quota = { remaining: number; used: number; reserved: number; limit: number; next: number };
+const reasons: Record<string, string> = {
+  duplicate: 'Doublon bloqué',
+  legacy: 'Ancienne file suspendue',
+  legacy_web: 'Ancien dépôt à vérifier',
+  unknown: 'Issue inconnue, vérifie la réception',
+  quota: 'Plafond sur 24 h',
+  manual: 'Vérification manuelle',
+  review: 'Termine dans Chrome',
+  cv_changed: 'CV modifié, valide à nouveau',
+  approval_changed: 'Dossier ou profil modifié',
+  refused: 'Adresse refusée ou à vérifier',
+  recipient: 'Adresse ou message manquant',
+  dns: 'Résolution DNS impossible',
+  auth: 'Authentification refusée',
+  temporary: 'Erreur temporaire',
+  config: 'Configuration incomplète',
+  connection: 'Connexion impossible',
+  letter_review: 'Vérifie le poste et l’entreprise dans la lettre',
+  invalid: 'Dossier incomplet',
+  paused: 'Pause demandée',
+  stop: 'Arrêt demandé',
+  pdf: 'Création du PDF impossible',
+  captcha: 'Contrôle de sécurité à résoudre dans Chrome',
+  destination: 'URL non autorisée',
+  validation: 'Réponse à compléter dans Chrome',
+  ambiguous: 'Plusieurs formulaires ou boutons possibles',
+  conflict: 'Valeur différente à vérifier',
+  windows: 'Ferme un formulaire en attente',
+  unverified: 'Offre non vérifiable, candidature manuelle',
+  lease_expired: 'Traitement interrompu',
+  confirmation: 'Accusé de réception non vérifié',
+  expired: 'Offre ou campagne expirée',
+};
+export async function post(url: string, body: unknown = {}) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (r.status === 204) return;
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Error(data.error || 'Action impossible, vérifie la session.');
+  return data;
+}
+export async function fingerprint(file: File) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())))
+    .map((n) => n.toString(16).padStart(2, '0'))
+    .join('');
+}
+export function useSessions(profile: CandidateProfile, applications: Application[]) {
+  const [queue, setQueue] = useState<Job[]>([]),
+    [quota, setQuota] = useState<Quota>(),
+    [issue, setIssue] = useState(''),
+    [offline, setOffline] = useState(false);
+  const revision = useRef(localStorage.getItem('flow.revision') || undefined),
+    chain = useRef(Promise.resolve(''));
+  function save() {
+    const run = chain.current
+      .catch(() => {})
+      .then(async () => {
+        const result = await post('/api/workspace', { profile, applications, base: revision.current });
+        revision.current = result.revision;
+        localStorage.setItem('flow.revision', result.revision);
+        setIssue('');
+        return result.revision as string;
+      });
+    chain.current = run;
+    return run;
+  }
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (profile.name || applications.length || revision.current)
+        void save().catch((e) => setIssue(e.message));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [profile, applications]);
+  useEffect(() => {
+    let cursor = 0,
+      cancel = false,
+      timer: number;
+    async function refresh() {
+      let delay = 2500;
+      try {
+        const res = await fetch('/api/events?after=' + cursor, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw Error();
+        const data = await res.json();
+        if (cancel) return;
+        cursor = data.cursor;
+        setQuota(data.quota);
+        setOffline(false);
+        if (data.tasks.length)
+          setQueue((old) =>
+            [...new Map<number, Job>([...old, ...data.tasks].map((j) => [j.id, j])).values()].sort(
+              (a, b) => b.id - a.id,
+            ),
+          );
+        if (data.events.length === 200) delay = 0;
+      } catch {
+        setOffline(true);
+      }
+      if (!cancel) timer = window.setTimeout(refresh, delay);
+    }
+    void refresh();
+    return () => {
+      cancel = true;
+      clearTimeout(timer);
+    };
+  }, []);
+  return { queue, quota, issue: offline ? 'Serveur indisponible. Dernier état connu.' : issue, save };
+}
+export function Sessions({
+  session,
+  config,
+  cv,
+  restore,
+}: {
+  session: ReturnType<typeof useSessions>;
+  config: AppConfig;
+  cv: boolean;
+  restore: (p: CandidateProfile, a: Application[]) => void;
+}) {
+  const { queue, quota, issue } = session;
+  const [filters, set] = useState<Record<string, string>>({}),
+    [size, more] = useState(40),
+    [message, notify] = useState('');
+  const run = (url: string, data?: unknown) =>
+    post(url, data)
+      .then(() => notify('Action enregistrée.'))
+      .catch((e) => notify(e.message));
+  const keys = ['campaign', 'state', 'reason', 'mode', 'company'] as const;
+  const visible = queue.filter((j) => keys.every((k) => !filters[k] || filters[k] === j[k]));
+  const when = (n: number) => new Date(n).toLocaleString('fr-FR');
+  return (
+    <section className="panel discovery sessions">
+      <h2>Sessions</h2>
+      <p>
+        Chrome via Playwright · extension manuelle séparée · CV {cv ? 'enregistré' : 'manquant'} · SMTP{' '}
+        {config.smtpReady ? 'configuré' : 'non configuré'} · IA {config.usage?.calls || 0} appels
+      </p>
+      {quota && (
+        <p>
+          Sur 24 h, {quota.used} consommé(s), {quota.reserved} réservé(s), {quota.remaining} restant(s) sur{' '}
+          {quota.limit}. {!quota.remaining && 'Prochain créneau le ' + when(quota.next)}
+        </p>
+      )}
+      <p>Un accord SMTP indique que le serveur a accepté le message. La livraison reste à vérifier.</p>
+      {issue && <p role="alert">{issue}</p>}
+      <p role="status">{message}</p>
+      <div className="session-actions">
+        <button
+          className="button button-outline"
+          onClick={() =>
+            void session
+              .save()
+              .then(() => notify('Copie vérifiée sur le serveur.'))
+              .catch((e) => notify(e.message))
+          }
+        >
+          Vérifier la sauvegarde
+        </button>
+        <button
+          className="button button-soft"
+          onClick={async () => {
+            try {
+              const data = await (await fetch('/api/workspace')).json();
+              if (!data?.revision) return notify('Aucune copie serveur.');
+              if (
+                confirm(
+                  'Charger les ' +
+                    data.applications.length +
+                    ' dossiers et le profil du serveur à la place des données de cet onglet ?',
+                )
+              ) {
+                localStorage.setItem('flow.revision', data.revision);
+                restore(data.profile, data.applications);
+              }
+            } catch {
+              notify('Copie inaccessible.');
+            }
+          }}
+        >
+          Restaurer la copie serveur
+        </button>
+        <button className="button button-outline" onClick={() => run('/api/stop')}>
+          Arrêter toutes les campagnes
+        </button>
+      </div>
+      <div className="session-actions">
+        {keys.map((k, i) => (
+          <label key={k}>
+            {['Campagne', 'État', 'Motif', 'Canal', 'Entreprise'][i]}
+            <select
+              value={filters[k] || ''}
+              onChange={(e) => {
+                more(40);
+                set({ ...filters, [k]: e.target.value });
+              }}
+            >
+              <option value="">Tous</option>
+              {[...new Set(queue.map((j) => j[k]).filter(Boolean))].map((v) => (
+                <option key={v} value={v}>
+                  {k === 'campaign' ? v.slice(0, 8) : reasons[v] || v}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      <p>
+        {visible.length} dossier(s) ·{' '}
+        {[...new Set(visible.map((j) => j.state))]
+          .map((s) => visible.filter((j) => j.state === s).length + ' ' + s)
+          .join(' · ')}
+      </p>
+      {!queue.length && <p>Lance une simulation depuis Mes candidatures pour suivre ton premier lot.</p>}
+      {visible.slice(0, size).map((j, i) => (
+        <article key={j.id}>
+          {visible[i - 1]?.campaign !== j.campaign && (
+            <div className="session-actions">
+              <strong>
+                Lot {j.campaign.slice(0, 8)} · {j.status}
+              </strong>
+              {['active', 'pause'].includes(j.status) && (
+                <>
+                  <button
+                    className="button button-soft"
+                    onClick={() =>
+                      run('/api/sessions/' + j.campaign + (j.status === 'pause' ? '/resume' : '/pause'))
+                    }
+                  >
+                    {j.status === 'pause' ? 'Reprendre' : 'Pause'}
+                  </button>
+                  <button
+                    className="button button-outline"
+                    onClick={() => run('/api/sessions/' + j.campaign + '/stop')}
+                  >
+                    Arrêter
+                  </button>
+                </>
+              )}
+              <a href={'/api/sessions/' + j.campaign + '/diagnostic'}>Diagnostic anonymisé</a>
+            </div>
+          )}
+          <strong>
+            {j.company || 'Ancien dossier'} · {j.mode} · {j.state}
+          </strong>
+          <p>
+            {reasons[j.reason] || j.reason} · {j.phase} · {j.attempts} tentative(s) ·{' '}
+            {j.state === 'attente' ? 'Dès le ' + when(j.due) : when(j.updated)}
+          </p>
+          {['intervention', 'prérempli', 'incertain'].includes(j.state) && (
+            <div className="session-actions">
+              {j.mode === 'web' && (
+                <button className="button button-soft" onClick={() => run('/api/form/' + j.id)}>
+                  Retrouver le formulaire
+                </button>
+              )}
+              {['sent', 'clear'].map((action) => (
+                <button
+                  key={action}
+                  className="button button-outline"
+                  onClick={() => {
+                    if (
+                      confirm(
+                        action === 'sent'
+                          ? 'Réception vérifiée auprès du destinataire ?'
+                          : 'As-tu vérifié qu’aucune candidature n’a été transmise et fermé le formulaire ? Une nouvelle validation sera nécessaire.',
+                      )
+                    )
+                      void run('/api/tasks/' + j.id + '/resolve', { verified: true, action });
+                  }}
+                >
+                  {action === 'sent' ? 'Confirmer manuellement' : 'Aucun dépôt vérifié'}
+                </button>
+              ))}
+            </div>
+          )}
+        </article>
+      ))}
+      {visible.length > size && (
+        <button className="button button-soft" onClick={() => more(size + 40)}>
+          Afficher la suite
+        </button>
+      )}
+    </section>
+  );
+}
