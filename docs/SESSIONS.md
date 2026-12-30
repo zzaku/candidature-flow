@@ -28,6 +28,15 @@ Les trois derniers parcours terminés restent disponibles jusqu’à deux minute
 
 **Reprendre la saisie après mon intervention** attend au maximum 60 secondes un changement de structure du formulaire sur une adresse toujours autorisée. Une fois la vérification manuelle terminée, si le nouveau formulaire est reconnaissable, le moteur reprend une fois la saisie des champs reconnus. Le clic final reste à ta charge. Les mots de passe, contrôles de sécurité et consentements restent manuels. Les étapes non reconnues, fenêtres secondaires et redirections hors périmètre peuvent nécessiter de terminer le parcours depuis le lien direct après avoir vérifié l’absence de dépôt.
 
+## Dépôt BPCE
+
+1. Dans **Mes candidatures**, sélectionne les lettres prêtes et clique sur **Enchaîner les sites**. Les dossiers déjà traités ou absents du catalogue récent sont signalés. Vérifie le poste, le CV actif et la lettre de chaque candidature.
+2. Coche **Envoyer automatiquement après validation du lot** puis **Lire les deux notices BPCE**. La première offre RecruitmentPlatform sélectionnée sert à afficher les textes. Indique ta civilité. Décide si tu acceptes le traitement des données pour postuler et, séparément, si tu souhaites recevoir d’autres propositions et informations métiers. Aucune réponse n’est présélectionnée. Le dépôt automatique exige le premier accord. Tu peux refuser les autres offres. Changer les dossiers sélectionnés efface les réponses.
+3. Autorise les adresses exactes si nécessaire, y compris la destination après redirection. Vérifie les modes et confirme le lot. Pour chaque formulaire compatible, Chrome vérifie les notices, complète les coordonnées, joint le CV PDF, reprend la lettre dans le champ de motivation sur une ligne et clique sur **Envoyer**. Il ne coche aucune case d’abonnement. Sans autorisation d’envoi, le parcours s’arrête au préremplissage et te laisse répondre dans Chrome.
+4. Suis les résultats dans **Sessions**. Une notice différente, une nouvelle question obligatoire, un téléphone français non reconnu, un CV impossible à vérifier, un contrôle de sécurité ou un formulaire différent demandent ton intervention. Les autres dossiers avancent dans la limite des fenêtres disponibles. Les offres Oracle exigent une identification et un choix personnel sur le site.
+
+**Incertain** signifie que le clic a pu aboutir sans que l’application puisse vérifier le reçu. Contrôle le site et ta messagerie avant toute autre tentative. Une réponse sur une autre adresse ou un libellé de confirmation inconnu peuvent produire cet état même si le site a reçu le dossier. Le serveur ne relance pas le dépôt de lui-même.
+
 ## Mise à jour et retour sur Mac
 
 1. Arrête le serveur et conserve le même navigateur et la même origine. Exporte la sauvegarde JSON. Copie le dossier privé complet, y compris les éventuels fichiers SQLite annexes, hors du dépôt. Garde le .env séparément.

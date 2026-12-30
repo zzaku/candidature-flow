@@ -20,6 +20,8 @@ La recette vérifie deux parcours Chrome interceptés au même moment, le change
 
 La recette Chrome vérifie sept lettres BPCE prêtes, les autorisations exactes, l’annulation sans lancement et la révocation. Elle vérifie aussi la sélection sur deux pages à 375 pixels, le compteur après ajout, le zoom, le panier CSV de l’extension et la reprise de saisie après une étape manuelle. Les tests de suivi utilisent des messages fictifs et une horloge contrôlée pour vérifier le blocage des relances après réponse. Le contrôle de format des liens BPCE ne constitue pas un essai du formulaire de chaque employeur.
 
+La consultation publique en lecture seule a montré la redirection vers le formulaire BPCE, les deux notices et l’étape d’identification Oracle. Les tests de dépôt s’exécutent dans Chrome avec des pages interceptées et des données fictives. Ils couvrent deux dépôts confirmés dans un lot, une notice différente à l’ouverture ou après le CV, une erreur du serveur malgré un message de succès, un contrôle de sécurité et le blocage d’une seconde tentative. La conservation du champ fichier après téléversement et le format du reçu restent à vérifier lors d’un dépôt par le candidat.
+
 ## Points à surveiller
 
 - Le schéma montre 24 contrôles visibles au maximum, plus la cible. Les contrôles personnalisés, les défilements internes et les changements de mise en page peuvent décaler le repère. La relecture montre les opérations du moteur. Elle ne constitue pas une preuve de dépôt.

@@ -3,7 +3,7 @@ import { letterIssue } from '../shared/review.js';
 import { z } from 'zod';
 import type { Express } from 'express';
 import { db, transaction, workspace } from './store.js';
-import { bpceId, posting } from '../shared/posting.js';
+import { bpceForm, bpceId, posting } from '../shared/posting.js';
 import { verifiedBPCE } from './bpce.js';
 import { lookup } from './contact.js';
 import type { Application } from '../src/types.js';
@@ -81,18 +81,24 @@ export async function inspectOffer(a: Application) {
     const info = await lookup(url, true);
     if (info.closed) return block('Offre fermée');
     const urls = new Set([url]);
+    const actual = bpceForm(url);
+    if (actual) urls.add(actual);
     const u = new URL(url);
     if (info.apply && posting(info.apply)?.api === ref.api && new URL(info.apply).origin === u.origin)
       urls.add(info.apply);
     if (u.hostname === 'jobs.lever.co')
       urls.add(u.origin + '/' + u.pathname.split('/')[1] + '/' + ref.id + '/apply');
     for (const form of smartForms(url, info.uuid)) urls.add(form);
-    for (const target of urls) proposed.set(target, { url, until: Date.now() + 600000 });
+    for (const target of urls) proposed.set(target, { url, until: Date.now() + (actual ? 1800000 : 600000) });
     return {
       id: a.id,
       eligible: true,
-      auto: !bpce,
-      reason: bpce ? 'BPCE · validation finale dans Chrome' : 'Offre vérifiée',
+      auto: !bpce || !!actual,
+      reason: actual
+        ? 'BPCE · envoi automatique disponible après tes choix'
+        : bpce
+          ? 'Oracle · identification et accord dans Chrome'
+          : 'Offre vérifiée',
       urls: [...urls].filter((x) => !allowed(x)),
     };
   } catch {

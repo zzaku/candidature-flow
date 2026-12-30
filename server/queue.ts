@@ -3,7 +3,10 @@ import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
 import { db, documentVersion, hash, transaction, workspace, sync } from './store.js';
 import { verifiedBPCE } from './bpce.js';
-import { posting, bpceId } from '../shared/posting.js';
+import { bpceChoices } from '../shared/bpce.js';
+import { reviewed } from './bpceNotices.js';
+import { allowed } from './access.js';
+import { posting, bpceId, bpceForm } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
 import { readBackup, profile as candidate } from '../src/lib/backup.js';
@@ -37,6 +40,7 @@ const message = z.object({
   url: z.string().max(2000).default(''),
   resume: z.boolean().default(false),
   auto: z.boolean().default(false),
+  bpce: bpceChoices.optional(),
   followup: z.number().int().positive().optional(),
   validated: z.boolean().default(false),
   channel: z.enum(['smtp', 'web']).optional(),
@@ -169,8 +173,10 @@ function eligible(
     return 'letter_review';
   if (bpceId(m.url)) {
     const ad = verifiedBPCE(m.url, a.reference);
-    if (mode !== 'web' || m.auto || !ad || ad.company !== a.company || ad.position !== a.position)
-      return 'unverified';
+    const actual = bpceForm(m.url);
+    if (!allowed(m.url) || (actual && !allowed(actual))) return 'destination';
+    if (m.auto && (!actual || !m.bpce)) return 'choices';
+    if (mode !== 'web' || !ad || ad.company !== a.company || ad.position !== a.position) return 'unverified';
   } else if (a.manual) return 'unverified';
   if (a.deadline && Date.parse(a.deadline) <= Date.now()) return 'expired';
   if (mode === 'web') return m.kind === 'offer' && posting(m.url) ? '' : 'unknown_site';
@@ -219,6 +225,15 @@ export function enqueue(batch: Batch) {
       const ref = m && m.kind !== 'spontaneous' && posting(m.url)?.api;
       const identity = m?.followup ? 'followup:' + m.followup : m ? ref || 'employer:' + fold(m.company) : '';
       let reason = m ? eligible(m, a, mode, profile) : 'invalid';
+      if (
+        !reason &&
+        m?.bpce &&
+        (!m.auto ||
+          mode !== 'web' ||
+          !bpceForm(m.url) ||
+          !reviewed(id, current.revision, m.id, m.bpce.digest))
+      )
+        reason = 'choices';
       if (!reason && m?.followup) {
         if (b.start < now || b.start > now + 90 * day) reason = 'expired';
         if (
@@ -461,6 +476,15 @@ export function worker(
           )
             throw new Halt('approval_changed');
         }
+        if (t.mode === 'web' && bpceId(m.url)) {
+          const form = bpceForm(m.url);
+          const saved = workspace().applications.find((a: Application) => a.id === m.id);
+          const ad = verifiedBPCE(m.url, saved?.reference);
+          if (!allowed(m.url) || (form && !allowed(form))) throw new Halt('destination');
+          if (!ad || ad.company !== saved.company || ad.position !== saved.position)
+            throw new Halt('unverified');
+          if (phase === 'submit' && (!m.auto || !m.bpce || !form || t.committed)) throw new Halt('choices');
+        }
         const final = ['smtp', 'submit'].includes(phase);
         const effect = final || ['fill', 'upload', 'next'].includes(phase);
         if (effect)
@@ -641,12 +665,10 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
       return true;
     });
     if (!cleared)
-      return void res
-        .status(409)
-        .json({
-          error:
-            'Ferme les anciens formulaires et vérifie les dossiers sélectionnés. Aucune tentative modifiée.',
-        });
+      return void res.status(409).json({
+        error:
+          'Ferme les anciens formulaires et vérifie les dossiers sélectionnés. Aucune tentative modifiée.',
+      });
     res.sendStatus(204);
   });
   app.post('/api/tasks/:id/resolve', (req, res) => {

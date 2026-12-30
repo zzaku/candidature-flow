@@ -48,3 +48,9 @@ export function bpceId(link: string) {
       return 'oracle:' + oracle[1];
   } catch {}
 }
+
+// Explicit second destination, never a wildcard for the vendor's other customers.
+export function bpceForm(link: string) {
+  if (!bpceId(link)?.startsWith('platform:')) return;
+  return 'https://bpce.recruitmentplatform.com/application/apply.html' + new URL(link).search;
+}
