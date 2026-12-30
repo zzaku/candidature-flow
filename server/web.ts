@@ -132,16 +132,39 @@ async function fill(page: Page, p: Packet) {
   if (!safe(page, p) || (await page.locator(challenge).count())) return { count, reason: 'destination' };
   const parts = p.profile.name.trim().split(/\s+/);
   const values: Record<string, string> = {
-    first: parts[0],
-    last: parts.slice(1).join(' '),
+    first: p.profile.givenName?.trim() || parts[0],
+    last: p.profile.familyName?.trim() || parts.slice(1).join(' '),
     name: p.profile.name,
     email: p.profile.email,
     phone: p.profile.phone,
     city: p.profile.city,
     letter: p.letter,
   };
+  if (
+    (p.profile.givenName || p.profile.familyName) &&
+    (!p.profile.givenName?.trim() ||
+      !p.profile.familyName?.trim() ||
+      ![values.first + ' ' + values.last, values.last + ' ' + values.first].some(
+        (v) => norm(v) === norm(values.name),
+      ))
+  )
+    return { count, reason: 'conflict' };
   const fields = await inspect(page);
   if (!fields.length) return { count, reason: 'ambiguous' };
+  const action = await page.locator(root).evaluate((e) => (e as HTMLFormElement).action);
+  if (!sameReference(action, p.url, p.uuid) || (p.guard && !allowed(action)))
+    return { count, reason: 'destination' };
+  const phone = (s: string) => s.replace(/[^+0-9]/g, '').replace(/^00/, '+');
+  for (const field of fields) {
+    const key = globalThis.classifyFlowField(field.attrs, field.type);
+    if (
+      field.value &&
+      field.type !== 'select-one' &&
+      values[key] &&
+      (key === 'phone' ? phone(field.value) !== phone(values[key]) : norm(field.value) !== norm(values[key]))
+    )
+      return { count, reason: 'conflict' };
+  }
   const used = new Set<string>();
   for (const field of fields) {
     const key = globalThis.classifyFlowField(field.attrs, field.type);
@@ -215,7 +238,7 @@ async function fill(page: Page, p: Packet) {
     }
     const actual =
       field.type === 'select-one' ? await el.locator('option:checked').innerText() : await el.inputValue();
-    if (norm(actual) !== norm(value)) {
+    if (key === 'phone' ? phone(actual) !== phone(value) : norm(actual) !== norm(value)) {
       reason = 'conflict';
       continue;
     }
@@ -326,6 +349,19 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
     await stable(page);
     if (await page.locator(challenge).count()) return halt('captcha');
     if (!(await inspect(page)).length) {
+      if (
+        !(await page
+          .locator('a,button')
+          .filter({ hasText: /^(postuler|postuler maintenant|apply now|apply for this job|apply)$/i })
+          .count())
+      ) {
+        await page
+          .locator('form input[type=file],form textarea,form input[name*=first i],form input[name*=prenom i]')
+          .first()
+          .waitFor({ state: 'attached', timeout: 3500 })
+          .catch(() => {});
+        if ((await inspect(page)).length) continue;
+      }
       const start = page
         .locator('a,button')
         .filter({ hasText: /^(postuler|postuler maintenant|apply now|apply for this job|apply)$/i });
@@ -362,11 +398,9 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
     const fields = await inspect(page);
     for (const x of fields) if (x.key && x.value) evidence.add(x.key);
     if (!safe(page, p) || (await page.locator(challenge).count())) return halt('captcha');
-    const next = page
-      .locator(root)
-      .getByRole('button', {
-        name: /^(suivant|suivante|étape suivante|continuer|next|continue|next step|review application|vérifier ma candidature)$/i,
-      });
+    const next = page.locator(root).getByRole('button', {
+      name: /^(suivant|suivante|étape suivante|continuer|next|continue|next step|review application|vérifier ma candidature)$/i,
+    });
     if (!(await next.count())) return { total, evidence, steps: step + 1 };
     const signature = JSON.stringify(fields.map((x) => x.attrs));
     if (
@@ -408,7 +442,8 @@ let launch: ReturnType<typeof chromium.launch> | undefined;
 export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Outcome> {
   page.setDefaultTimeout(6000);
   const response = await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 18000 });
-  if (!response?.ok() || !safe(page, p)) return { reason: 'destination' };
+  if (!response?.ok() || !safe(page, p))
+    return { reason: response?.status() === 403 ? 'forbidden' : 'destination' };
   const result = await advance(page, p);
   if ('message' in result) return { reason: result.reason };
   if (!auto) return { filled: true, reason: 'review' };
@@ -470,6 +505,12 @@ export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
       .catch(() => {});
   });
   p.guard('open');
+  await page.context().route('**/*', (route) => {
+    const req = route.request();
+    if (req.isNavigationRequest() && (!sameReference(req.url(), p.url, p.uuid) || !allowed(req.url())))
+      return route.abort();
+    return route.fallback();
+  });
   const result = await runPage(page, p, auto);
   if (result.confirmed) await page.close();
   return result;

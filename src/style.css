@@ -331,3 +331,25 @@ input[type="checkbox"] { accent-color: #4568f1; width: 13px; height: 13px; curso
 .sessions a {
   color: #254cc9;
 }
+
+.sessions select, .discovery .refine input, .discovery .refine select, .session-actions textarea {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #becce9;
+  border-radius: 9px;
+  padding: 10px;
+  font: inherit;
+  color: #1c2944;
+  background: white;
+}
+.discovery .refine {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:16px;margin-block:16px}
+.discovery .refine label {display:grid;gap:6px;min-width:0}
+.discovery summary {cursor:pointer;font-weight:650;padding:8px 0}
+.discovery article, .job-search article, .sessions {overflow-wrap:anywhere;min-width:0}
+.sessions button, .discovery button {white-space:normal;height:auto;min-height:40px}
+.session-actions label:has(input[type=checkbox]) {display:flex;align-items:center}
+@media (max-width:640px) {
+  .sessions .session-actions, .discovery .session-actions {align-items:stretch}
+  .sessions .session-actions>* {width:100%;min-width:0}
+  .session-actions input[type=file] {max-width:100%}
+}

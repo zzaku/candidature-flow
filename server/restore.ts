@@ -24,6 +24,8 @@ if (table('campaigns')) {
  insert into history(job,state,phase,reason,at) select id,case when exposed then 'incertain' else 'intervention' end,'restore','legacy',unixepoch()*1000 from tasks where state='attente' or owner is not null;
  update tasks set state=case when exposed then 'incertain' else 'intervention' end,owner=null,lease=null,reason='legacy' where state='attente' or owner is not null;`);
 }
+if (table('drafts'))
+  db.exec("update drafts set state='pause',lease=null,owner=null where state in ('attente','préparation')");
 if (table('rules')) db.exec('update rules set enabled=0');
 db.exec('commit');
 db.close();

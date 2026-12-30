@@ -1,6 +1,6 @@
 import { z } from 'zod';
 const text = z.string().max(50000);
-const profile = z.object({
+export const profile = z.object({
   name: text,
   email: text,
   phone: text,
@@ -10,8 +10,10 @@ const profile = z.object({
   skills: z.array(text),
   tools: z.array(text),
   experience: text,
+  givenName: text.optional(),
+  familyName: text.optional(),
 });
-const application = z.object({
+export const application = z.object({
   id: z.string().uuid(),
   company: text,
   position: text,

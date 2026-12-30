@@ -57,6 +57,12 @@ const migrations = [
  CREATE TABLE snapshots(id TEXT PRIMARY KEY,created INTEGER,data TEXT);
  CREATE TABLE details(url TEXT PRIMARY KEY,state TEXT,due INTEGER,data TEXT,tries INTEGER DEFAULT 0);
  INSERT INTO boards VALUES ('lever','blablacar',1),('lever','vestiairecollective',1),('greenhouse','deliveroo',1),('greenhouse','datadog',1),('smart','Eurofins',1),('smart','VeoliaEnvironnementSA',1),('smart','AccorHotel',1),('smart','KIABI',1),('smart','METROMAKRO',1),('smart','SopraSteria1',1);`,
+  `CREATE TABLE rules(id TEXT PRIMARY KEY,name TEXT,enabled INTEGER,mode TEXT,due INTEGER,last INTEGER,state TEXT,settings TEXT,lease INTEGER,owner TEXT);
+ CREATE TABLE executions(id TEXT PRIMARY KEY,rule TEXT REFERENCES rules(id),started INTEGER,state TEXT,found INTEGER,matched INTEGER,prepared INTEGER,campaign TEXT);
+ CREATE TABLE drafts(id INTEGER PRIMARY KEY,batch TEXT,application TEXT,input TEXT,profile TEXT REFERENCES documents(hash),ai INTEGER,state TEXT,source TEXT,result TEXT,owner TEXT,lease INTEGER,updated INTEGER,UNIQUE(batch,application));
+ CREATE TABLE ready(seq INTEGER PRIMARY KEY AUTOINCREMENT,draft INTEGER UNIQUE REFERENCES drafts(id));
+ CREATE INDEX draft_state ON drafts(state,id);
+ CREATE INDEX due_rule ON rules(enabled,due);`,
 ];
 const version = () => Number(db.prepare('pragma user_version').get()?.user_version);
 if (version() > migrations.length) throw Error('Base plus récente que le serveur');

@@ -1,14 +1,16 @@
 import 'dotenv/config';
+import { installSchedule } from './schedule.js';
 import { installEmployers } from './employers.js';
 import { installRegistry, collectBoard } from './collect.js';
 import { fetchDetail } from './details.js';
 import { snapshot } from './discovery.js';
+import { posting } from '../shared/posting.js';
 import { refused } from '../shared/contact.js';
-import { criteria, searchEmployers } from './spontaneous.js';
+import { criteria, searchEmployers, invitedEmail } from './spontaneous.js';
 import { allowed, openWeb, focus } from './web.js';
 import { lookup } from './contact.js';
 import { discover, preferences } from './discovery.js';
-import { installQueue } from './queue.js';
+import { installQueue, quota } from './queue.js';
 import { filters } from './jobs.js';
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -159,6 +161,17 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/config', (_req, res) => {
   res.json({
     usage: usage(),
+    chromeReady: [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/opt/google/chrome/chrome',
+      '/usr/bin/google-chrome',
+    ].some((path) => existsSync(path)),
+    authorizedCount: (process.env.AUTHORIZED_APPLICATION_URLS || '').split(',').filter((s) => s.trim())
+      .length,
+    smtpQuota: quota(),
+    cooldown: Number(process.env.SPONTANEOUS_DAYS || 90),
+    aiLimit: Number(process.env.AI_DAILY_LIMIT || 20),
+    aiBudget: process.env.AI_BUDGET_EUR || null,
     aiReady: Boolean(process.env.ANTHROPIC_API_KEY),
     smtpReady: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
   });
@@ -228,6 +241,7 @@ app.post('/api/discover', async (req, res, next) => {
   }
 });
 
+installSchedule(app);
 installRegistry(app);
 installEmployers(app);
 let syncing = false;
@@ -343,6 +357,14 @@ installQueue(app, async (m, cv, simulate, guard, web) => {
   };
   const letterPdf = await renderLetterPdf(letter, candidateName).catch(() => fail('PDF'));
   if (simulate) return;
+  if (web && !allowed(m.url)) return { state: 'intervention', reason: 'destination' };
+  if (!web && m.kind === 'spontaneous' && m.detected) {
+    const source = (m.proof as { source?: string })?.source;
+    if (source && posting(source)) {
+      const current = await lookup(source, true);
+      if (current.closed || invitedEmail(current.text || '') !== m.to) fail('CONTACT');
+    }
+  }
   const info = m.url ? await lookup(m.url, true) : undefined;
   if (info?.closed) fail('CLOSED');
   if (web) {
@@ -361,13 +383,17 @@ installQueue(app, async (m, cv, simulate, guard, web) => {
       reason: result.reason || 'review',
     };
   }
-  if (info && (refused(info.text || '') || (info.email && info.email !== to))) fail('CONTACT');
+  if (
+    info &&
+    (refused(info.text || '') || (info.email && info.email !== to) || (m.detected && info.email !== to))
+  )
+    fail('CONTACT');
   const safeCompany = company.replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 50) || 'Entreprise';
 
   const transport = createTransport();
   if (!transport) return fail('CONFIG');
   guard('smtp');
-  await transport.sendMail({
+  const receipt = await transport.sendMail({
     from: process.env.MAIL_FROM ?? process.env.SMTP_USER,
     to,
     subject,
@@ -385,6 +411,8 @@ installQueue(app, async (m, cv, simulate, guard, web) => {
       },
     ],
   });
+  if (!receipt.accepted?.some((address) => String(address).toLowerCase() === to.toLowerCase()))
+    fail('NO_RECEIPT');
 });
 
 if (existsSync(resolve(frontendBuild, 'index.html'))) {

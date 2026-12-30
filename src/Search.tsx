@@ -1,3 +1,4 @@
+import { RuleForm } from './Automation';
 import { Connectors, Prospects } from './Connectors';
 import { Spontaneous, type Employer } from './Spontaneous';
 import { towns } from '../shared/communes';
@@ -27,6 +28,7 @@ type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'
   reference: string;
   similar: boolean;
   manual?: boolean;
+  deadline?: string;
   portalOnly?: boolean;
   gaps: string[];
   points: Record<string, number>;
@@ -43,6 +45,7 @@ type Result = {
   count: number;
 };
 export function Search({
+  save,
   profile,
   add,
   items,
@@ -52,6 +55,7 @@ export function Search({
   pending,
   aiReady,
 }: {
+  save: () => Promise<string>;
   profile: CandidateProfile;
   add: (job: Job) => void;
   items: Application[];
@@ -92,6 +96,35 @@ export function Search({
     [page, setPage] = useState(1);
   const [result, setResult] = useState<Result | null>(null),
     [advice, setAdvice] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!result?.snapshot) return;
+    try {
+      localStorage.setItem(
+        'flow.selection',
+        JSON.stringify({ snapshot: result.snapshot, selected, omitted, at: Date.now() }),
+      );
+    } catch {}
+  }, [result, selected, omitted]);
+  async function restoreSelection() {
+    try {
+      const data = JSON.parse(localStorage.getItem('flow.selection') || 'null');
+      if (!data || Date.now() - data.at > 86400000) throw Error();
+      const r = await fetch('/api/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...options, ai: false, page: 1, snapshot: data.snapshot }),
+      });
+      if (!r.ok) throw Error();
+      setResult(await r.json());
+      setPage(1);
+      select(data.selected);
+      omit(data.omitted);
+      setPreview([]);
+      setNotice('Dernière sélection restaurée. Relance la recherche pour appliquer les filtres actuels.');
+    } catch {
+      setNotice('La sélection a expiré. Relance la recherche.');
+    }
+  }
   const [document, setDocument] = useState<{ file: File; text: string } | null>(null);
   const reading = cv && document?.file !== cv;
   const text = cv && document?.file === cv ? document.text : '';
@@ -153,7 +186,14 @@ export function Search({
         const r = await fetch('/api/spontaneous', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ zone, city, q, profile: background, near: profile.city }),
+          body: JSON.stringify({
+            zone,
+            city,
+            q,
+            profile: background,
+            near: profile.city,
+            exclude: extra.exclude,
+          }),
         });
         if (!r.ok) throw Error();
         const data = await r.json();
@@ -515,6 +555,16 @@ export function Search({
                   </details>
                 </>
               )}
+              {direct && (
+                <label>
+                  Entreprises ou adresses à exclure
+                  <input
+                    value={extra.exclude}
+                    placeholder="Séparées par une virgule"
+                    onChange={(e) => setExtra({ ...extra, exclude: e.target.value })}
+                  />
+                </label>
+              )}
               {!direct && sources.length === 1 && all.slice(0, 3).includes(sources[0]) && (
                 <details>
                   <summary>Ajouter un portail précis</summary>
@@ -551,6 +601,11 @@ export function Search({
             </button>
           </fieldset>
         </form>
+        {!direct && !result && localStorage.getItem('flow.selection') && (
+          <button className="button button-outline" disabled={busy} onClick={restoreSelection}>
+            Reprendre la dernière sélection
+          </button>
+        )}
         <div role="status">
           {notice}
           {result && (
@@ -733,6 +788,16 @@ export function Search({
           </button>
         )}
       </section>
+      <RuleForm
+        key={String(direct)}
+        direct={direct}
+        options={direct ? { ...options, sources: all.slice(0, 3), custom: '' } : options}
+        items={items}
+        profile={profile}
+        aiReady={aiReady}
+        cv={cv}
+        save={save}
+      />
       {direct && <Prospects />}
       {!direct && (
         <Connectors

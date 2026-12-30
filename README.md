@@ -13,14 +13,30 @@ npm run dev
 
 Ouvrir http://127.0.0.1:5173. Express écoute sur 127.0.0.1:8787. Pour servir le build, utiliser npm run build puis npm start. Le stockage du navigateur dépend de l’origine, y compris le port. Conserver la même adresse ou utiliser la sauvegarde JSON avant de changer.
 
-## Parcours
+## Première simulation
 
-1. Dans Configuration, restaurer un profil JSON ou une sauvegarde. Dans Mon profil, choisir ou déposer un CV PDF non chiffré de 10 Mio maximum. L’extraction transmet le document à Claude après confirmation. Vérifier le résultat avant remplacement.
-2. Dans Recherche, cliquer sur Voir les offres sans rien saisir ou importer directement le CV PDF. La recherche combine trois sources sur dix portails employeurs prédéfinis. Le texte du CV et le profil servent au classement local. Affiner avec Claude transmet le parcours et le texte extrait pour suggérer des métiers. Les filtres de contrat, ville et métier sont facultatifs. Ouvrir le lien d’origine pour vérifier sa disponibilité et ajouter les annonces au suivi. Une adresse de contact autorisée doit être renseignée pour SMTP.
-3. Pour les démarches spontanées, ajouter un dossier ou coller un CSV dans Mes candidatures avec les colonnes Entreprise, Poste, Email, Site, Type, Description et URL. Utiliser le type spontanée.
-4. Générer et relire les lettres. Sans Claude disponible, un modèle local reprend le profil. La génération distante transmet le profil professionnel, les notes et la cible. Ne pas y mettre de secrets.
-5. Sélectionner des dossiers prêts et cliquer sur Simuler les e-mails. La simulation produit la lettre PDF sans contacter SMTP. Pour une campagne réelle uniquement, choisir la date locale puis Envoyer par e-mail et confirmer les destinataires. Le serveur doit fonctionner au départ prévu. Une tâche échue reprend au démarrage. Arrêter les tâches en attente avant de modifier ou supprimer les dossiers associés. Un transfert commencé peut aboutir.
-6. Dans chrome://extensions, activer le mode développeur puis charger le dossier extension décompressé. Importer le profil exporté, choisir les pièces uniquement sur un site de confiance et relancer le préremplissage à chaque étape. Vérifier les champs et soumettre manuellement.
+Sur le Mac déjà configuré, conserve la même adresse dans le navigateur. Les profils et campagnes sont privés. Avant la première mise à jour, suis le [guide des sauvegardes et du retour arrière](docs/SESSIONS.md).
+
+1. Dans **Mon profil**, vérifie le nom, l’adresse et le CV PDF. Les champs séparés du prénom et du nom de famille permettent de préciser les noms composés.
+2. Dans **Recherche**, sélectionne les sources ou importe un fichier local. Pour une démonstration sans portail, importe un CSV fictif depuis **Gérer les portails et importer des offres**, puis sélectionne uniquement **Mes imports**.
+3. Déplie **Enregistrer et planifier cette recherche**. Garde **Simulation**, enregistre puis ouvre **Sessions** et clique sur **Simuler maintenant**. Le serveur vérifie les pièces et rend les lettres sans créer de transport SMTP ni lancer un navigateur de candidature. Une recherche de portails publics consulte tout de même les sources sélectionnées.
+4. Consulte les motifs par dossier. Clique sur **Révoquer** pour désactiver la récurrence. Pour un essai ponctuel sur des courriels déjà prêts, sélectionne-les dans **Mes candidatures** puis utilise **Simuler les e-mails**.
+
+## Recherche et préparation
+
+Les [sources et conditions d’accès](docs/SOURCES.md) sont documentées séparément. Le registre initial contient dix employeurs. Les critères avancés combinent contrats, villes et exclusions. Le rayon utilise des coordonnées fournies. Le classement local accepte le texte du profil et les huit premières pages lisibles du CV. La sélection porte sur un instantané de 24 h. Vérifie les références similaires et retire les doublons avant de préparer les dossiers.
+
+Dans **Recherche → Candidatures spontanées**, vérifie le service concerné et les pièces demandées sur le lien de l’employeur. Une adresse d’annonce seule ne justifie pas une spontanée. Les entreprises repérées par La Bonne Boîte ne sont pas des destinataires.
+
+La génération groupée conserve les lettres existantes. Les nouvelles lettres sont enregistrées une par une sur le serveur. Dans le détail, vérifie la provenance et relis les faits, le poste, l’entreprise et les pièces avant toute autorisation. Une lettre prête n’autorise pas un envoi.
+
+## Campagnes et planification
+
+- **Préparation** crée les nouveaux dossiers à relire. Le classement est local. Claude ne reçoit le profil et les offres retenues pour les lettres que sur demande.
+- **Préremplissage web** utilise Chrome via Playwright. Un site peut recevoir des données avant le clic final. **Ouvrir le site** reste un lien manuel. L’extension se charge séparément dans chrome://extensions et intervient sur demande.
+- **Envoi autorisé** exige la sélection et la validation des dossiers déjà relus. Chaque référence, sa lettre, les coordonnées et le CV sont figés. Une nouvelle offre reste à valider. Une règle de spontanées ne peut pas réduire le minimum de jours défini par SPONTANEOUS_DAYS. Les autorisations web requièrent des URL exactes dans AUTHORIZED_APPLICATION_URLS.
+- Le serveur doit rester actif et Chrome visible nécessite une session graphique ouverte. Une échéance passée déclenche au plus un passage par règle au réveil. Suspendre un lot interrompt les prochaines actions possibles. Une transmission engagée peut aboutir. Pour arrêter la récurrence, révoque la règle depuis Sessions. L’arrêt global désactive aussi les règles.
+- L’option macOS est désactivée par défaut. Après compilation, `npm run login -- preview` affiche le fichier LaunchAgent. `npm run login -- install` l’installe pour la prochaine connexion. `npm run login -- remove` le retire. Le serveur utilise le chemin actuel de Node et du dépôt. Réinstalle l’agent après leur déplacement. Évite de lancer simultanément un second serveur.
 
 ## Configuration
 
@@ -30,7 +46,7 @@ ANTHROPIC_API_KEY active Claude. ANTHROPIC_MODEL sélectionne le modèle princip
 
 ## Données et restauration
 
-Les exports, le cache IA, les documents et les coordonnées ne sont pas chiffrés par l’application. Utiliser un compte privé et un disque chiffré. Sauvegarder le navigateur via Configuration. Pour SQLite, arrêter les tâches puis le serveur et conserver une copie privée de local-data/flow.sqlite. Pour restaurer, serveur arrêté, conserver la base actuelle à part, remettre la copie et redémarrer. Ne jamais restaurer de file contenant des envois réels en attente sans vérifier les destinataires et l’historique SMTP.
+Les exports, le cache IA, les documents et les coordonnées ne sont pas chiffrés par l’application. Utiliser un compte privé et un disque chiffré. Sauvegarder le navigateur via Configuration. Pour SQLite, arrêter les tâches puis le serveur et conserver une copie privée de local-data/flow.sqlite. Pour la restauration avec suspension des tâches, consulte [Sessions](docs/SESSIONS.md).
 
 ## Recette
 
@@ -38,24 +54,7 @@ Les exports, le cache IA, les documents et les coordonnées ne sont pas chiffré
 npm run typecheck
 npm run build
 npm test
-npm audit
+npm audit --audit-level=high
 ```
 
 Les tests utilisent des données fictives, une base temporaire et Chrome sans interface. Ils ne testent ni le panneau Finder natif ni la délivrabilité réelle. Voir [architecture](docs/ARCHITECTURE.md) et [travaux restants](docs/ROADMAP.md).
-
-
-## Envoyer une lettre prête
-
-Dans Mes candidatures, chaque ligne indique les actions disponibles. Les adresses identifiables dans le texte ou dans les annonces publiques SmartRecruiters, Greenhouse et Lever sont proposées automatiquement. Vérifier le destinataire avant confirmation. Les dossiers sans adresse ne bloquent pas le groupe e-mail. Une candidature spontanée se prépare dans le détail d’un dossier avec adresse.
-
-Sur une annonce compatible, Postuler sur le site propose d’ouvrir une fenêtre Chrome distincte et de transmettre les coordonnées, le CV et la lettre PDF. Le site peut recevoir les pièces dès le préremplissage. Les formulaires non reconnus, contrôles de sécurité et questions manquantes sont à traiter manuellement. Le lien direct et le téléchargement de lettre restent disponibles. Après confirmation du recruteur, utiliser Confirmer le dépôt sur le site.
-
-La soumission automatique est désactivée par défaut. Réserver AUTHORIZED_APPLICATION_URLS aux URL exactes autorisées par le recruteur et le portail. Une activation explicite par dossier reste requise. Seuls les formulaires simples reconnus sans ambiguïté sont éligibles. Une tentative automatique sans accusé de réception doit être vérifiée manuellement.
-
-### Traiter plusieurs dossiers
-
-Dans Mes candidatures, sélectionner les lettres prêtes puis **Enchaîner les sites**. Le récapitulatif distingue le préremplissage et les soumissions expressément autorisées. Les étapes de navigation reconnues se suivent dans Chrome. Laisser l’application et le serveur ouverts. **Arrêter le lot web** interrompt les prochaines actions, sans rappeler une transmission déjà effectuée.
-
-Les dossiers en attente de validation restent dans Chrome. Une demande de consentement, un champ inconnu, un CAPTCHA ou un refus du portail suspend le dossier. La sélection passe au suivant. Une lettre prête ou un formulaire rempli ne prouve pas la réception. Sans URL explicitement autorisée, le dernier clic reste manuel.
-
-Dans Recherche, choisir **Candidatures spontanées**, puis la zone et **Trouver des employeurs avec e-mail**. Les résultats réunissent un annuaire initial de six destinataires et les invitations explicites trouvées sur les portails configurés. Les pages sources sont consultables sur chaque fiche. Une adresse publiée ne garantit pas la délivrabilité. Sélectionner les contacts puis **Préparer la sélection** pour créer les dossiers et générer leurs lettres avec le mode configuré. Relire, simuler puis confirmer le lot SMTP. Le plafond d’envoi reste applicable.

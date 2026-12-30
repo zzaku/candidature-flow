@@ -56,6 +56,7 @@ export const criteria = z.object({
   q: z.string().max(120),
   profile: z.string().max(20000),
   near: z.string().max(150),
+  exclude: z.string().max(500).optional(),
 });
 const normalize = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 export function spontaneous(f: z.infer<typeof criteria>, entries = directory) {
@@ -66,6 +67,9 @@ export function spontaneous(f: z.infer<typeof criteria>, entries = directory) {
       const email = e.email.trim().toLowerCase();
       if (
         !validEmail(email) ||
+        f.exclude
+          ?.split(/[,;|]/)
+          .some((s) => s.trim() && normalize(e.company + ' ' + email).includes(normalize(s.trim()))) ||
         seen.has(email) ||
         !matchesZone(e.city, f.zone) ||
         !matchesCity(e.city, f.city) ||
