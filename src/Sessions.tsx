@@ -1,3 +1,4 @@
+import { Automation } from './Automation';
 import { useEffect, useRef, useState } from 'react';
 import type { Application, CandidateProfile, AppConfig } from './types';
 type Job = {
@@ -20,6 +21,7 @@ const reasons: Record<string, string> = {
   legacy: 'Ancienne file suspendue',
   legacy_web: 'Ancien dépôt à vérifier',
   unknown: 'Issue inconnue, vérifie la réception',
+  forbidden: 'Portail inaccessible (403), consulte la page manuellement',
   quota: 'Plafond sur 24 h',
   manual: 'Vérification manuelle',
   review: 'Termine dans Chrome',
@@ -106,11 +108,13 @@ export function useSessions(profile: CandidateProfile, applications: Application
         setQuota(data.quota);
         setOffline(false);
         if (data.tasks.length)
-          setQueue((old) =>
-            [...new Map<number, Job>([...old, ...data.tasks].map((j) => [j.id, j])).values()].sort(
-              (a, b) => b.id - a.id,
-            ),
-          );
+          setQueue((old) => {
+            const states = new Map<string, string>(data.tasks.map((t: Job) => [t.campaign, t.status]));
+            const rows = new Map<number, Job>([...old, ...data.tasks].map((j) => [j.id, j]));
+            return [...rows.values()]
+              .map((j) => ({ ...j, status: states.get(j.campaign) ?? j.status }))
+              .sort((a, b) => b.id - a.id);
+          });
         if (data.events.length === 200) delay = 0;
       } catch {
         setOffline(true);
@@ -150,9 +154,18 @@ export function Sessions({
   return (
     <section className="panel discovery sessions">
       <h2>Sessions</h2>
+      <Automation />
       <p>
         Chrome via Playwright · extension manuelle séparée · CV {cv ? 'enregistré' : 'manquant'} · SMTP{' '}
         {config.smtpReady ? 'configuré' : 'non configuré'} · IA {config.usage?.calls || 0} appels
+      </p>
+      <p>
+        Chrome {config.chromeReady ? 'détecté' : 'à vérifier'} · {config.authorizedCount || 0} URL
+        autorisée(s) · délai entre spontanées pour le même employeur {config.cooldown || 90} jours
+      </p>
+      <p>
+        IA · plafond de {config.aiLimit || 20} appels sur 24 h ·{' '}
+        {config.aiBudget ? 'budget de ' + config.aiBudget + ' €' : 'budget monétaire non configuré'}
       </p>
       {quota && (
         <p>

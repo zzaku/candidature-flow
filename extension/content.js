@@ -25,8 +25,8 @@
     const profile = message.profile || {};
     const letter = message.letter || '';
     const parts = (profile.name || '').trim().split(/\s+/);
-    const firstName = parts.shift() || '';
-    const lastName = parts.join(' ');
+    const firstName = profile.givenName || parts[0] || '';
+    const lastName = profile.familyName || parts.slice(1).join(' ');
     let filled = 0;
 
     const manual = [];

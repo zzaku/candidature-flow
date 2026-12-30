@@ -1,3 +1,4 @@
+import { usePrepared } from './Automation';
 import { Sessions, useSessions, post, fingerprint } from './Sessions';
 import { validEmail, recruitmentEmail, siteUrl } from '../shared/contact';
 import { posting } from '../shared/posting';
@@ -258,6 +259,7 @@ function App() {
   const [view, setView] = useState<View>('overview');
   const [profile, setProfile] = useState<CandidateProfile>(loadProfile);
   const [applications, setApplications] = useState<Application[]>(loadApplications);
+  const prepared = usePrepared(setApplications);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeApplication, setActiveApplication] = useState<Application | null>(null);
   const [formApplication, setFormApplication] = useState<Application | null>(null);
@@ -456,6 +458,7 @@ function App() {
   useEffect(() => {
     try {
       saveApplications(applications);
+      if (prepared.current) localStorage.setItem('flow.prepared', String(prepared.current));
     } catch {
       setNotice({ type: 'error', text: 'Stockage saturé. Exporte une sauvegarde.' });
     }
@@ -550,27 +553,34 @@ function App() {
   }
 
   async function generateOne(application: Application): Promise<Application> {
-    try {
-      const response = await fetch('/api/generate-letter', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ candidate: profile, application }),
-      });
-      if (response.ok) {
-        const result = (await response.json()) as { letter: string; source: string };
-        return {
-          ...application,
-          letter: result.letter,
-          emailSubject: makeEmailSubject(application),
-          status: 'ready',
-        };
+    if (application.letter && !confirm('Remplacer la lettre et ses corrections ?')) return application;
+    if (
+      config.aiReady &&
+      confirm('Transmettre le profil et le dossier à Claude ? Annuler utilise le modèle local.')
+    )
+      try {
+        const response = await fetch('/api/generate-letter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ candidate: profile, application }),
+        });
+        if (response.ok) {
+          const result = (await response.json()) as { letter: string; source: string };
+          return {
+            ...application,
+            letter: result.letter,
+            letterSource: 'Claude · faits à relire',
+            emailSubject: makeEmailSubject(application),
+            status: 'ready',
+          };
+        }
+      } catch {
+        // Mode local disponible sans serveur IA.
       }
-    } catch {
-      // Mode local disponible sans serveur IA.
-    }
     return {
       ...application,
       letter: createLocalLetter(profile, application),
+      letterSource: 'Modèle local · IA indisponible ou non sollicitée',
       emailSubject: makeEmailSubject(application),
       status: 'ready',
     };
@@ -586,25 +596,32 @@ function App() {
       setNotice({ type: 'info', text: 'Sélectionne des candidatures à préparer ou ajoute une entreprise.' });
       return;
     }
-    setAiGenerating(true);
-    let completed = 0;
-    const results: Application[] = [];
-    for (let index = 0; index < targets.length; index += 1) {
-      const batch = targets.slice(index, index + 1);
-      const batchResults = await Promise.all(batch.map(generateOne));
-      results.push(...batchResults);
-      completed += batch.length;
-      setNotice({ type: 'info', text: `Préparation des lettres : ${completed}/${targets.length}…` });
+    const drafts = targets.filter((t) => !t.letter.trim());
+    if (!drafts.length) {
+      setNotice({
+        type: 'info',
+        text: 'Lettres existantes conservées. Pour régénérer, ouvre chaque dossier.',
+      });
+      return;
     }
-    const resultMap = new Map(
-      results.map(({ id, letter, emailSubject, status }) => [id, { letter, emailSubject, status }]),
-    );
-    setApplications((current) => current.map((item) => ({ ...item, ...resultMap.get(item.id) })));
-    setAiGenerating(false);
-    setSelectedIds(batchTargets ? batchTargets.map((a) => a.id) : []);
-    setNotice({ type: 'success', text: `${results.length} lettre(s) préparée(s). Relis-les avant envoi.` });
-    if (results.length === 1) setActiveApplication({ ...targets[0], ...resultMap.get(targets[0].id) });
-    setView('applications');
+    const ai =
+      config.aiReady &&
+      confirm(
+        'Transmettre le profil et les offres retenues à Claude pour les lettres ? Annuler utilise le modèle local.',
+      );
+    setAiGenerating(true);
+    try {
+      await post('/api/prepare', { id: crypto.randomUUID(), profile, items: drafts, ai });
+      setNotice({
+        type: 'success',
+        text: drafts.length + ' lettre(s) en préparation sur le serveur. Suivi dans Sessions.',
+      });
+      setView('applications');
+    } catch (e) {
+      setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Préparation impossible.' });
+    } finally {
+      setAiGenerating(false);
+    }
   }
 
   function openMailDraft(application: Application): void {
@@ -683,7 +700,15 @@ function App() {
   }, [links]);
   useEffect(() => {
     const enrich = (a: Application) => {
-      if (a.manual || (a.status === 'ready' && a.detectedEmail) || a.email || a.sentAt || a.emailOptOut)
+      if (
+        selectedIds.includes(a.id) ||
+        queue.some((q) => q.application === a.id && q.mode !== 'simulation') ||
+        a.manual ||
+        (a.status === 'ready' && a.detectedEmail) ||
+        a.email ||
+        a.sentAt ||
+        a.emailOptOut
+      )
         return a;
       const email = contacts[a.offerUrl]?.email || recruitmentEmail(a.description);
       return email && email.toLowerCase() !== profile.email.trim().toLowerCase()
@@ -695,7 +720,7 @@ function App() {
       return next.some((v, i) => v !== current[i]) ? next : current;
     });
     setActiveApplication((a) => (a ? enrich(a) : a));
-  }, [contacts, links, profile.email, applications.length]);
+  }, [contacts, links, profile.email, applications.length, selectedIds, queue]);
   const pendingMail = (a: Application) =>
     queue.find(
       (q) =>
@@ -722,11 +747,11 @@ function App() {
     !!a.letter.trim() &&
     !a.sentAt &&
     !contacts[a.offerUrl]?.closed;
-  const byMail = (a: Application) => ready(a) && validEmail(a.email);
+  const byMail = (a: Application) => ready(a) && !a.emailOptOut && validEmail(a.email);
   const mailTargets = selectedApplications.filter(byMail);
   const sites = selectedApplications.filter((a) => ready(a) && !validEmail(a.email) && siteUrl(a));
   const [autoBatch, setAutoBatch] = useState(false);
-  const webTargets = sites.filter((a) => posting(a.offerUrl));
+  const webTargets = sites.filter((a) => posting(a.offerUrl) && contacts[a.offerUrl]?.auto !== false);
   const authorized = webTargets.filter((a) => contacts[a.offerUrl]?.auto);
   async function startBatch(targets: Application[], automatic: boolean) {
     if (webBusy || !targets.length) return;
@@ -734,7 +759,7 @@ function App() {
       setNotice({ type: 'error', text: 'Vérifie ton nom, ton e-mail et ton CV avant de commencer.' });
       return;
     }
-    const chosen = [...new Map(targets.map((a) => [posting(a.offerUrl)?.api, a])).values()];
+    const chosen = targets;
     const description = chosen
       .map(
         (a) =>
@@ -792,14 +817,15 @@ function App() {
     }
   }
   function applyWeb(a: Application, auto = false) {
-    if (posting(a.offerUrl) && ready(a)) return startBatch([a], auto);
+    if (posting(a.offerUrl) && ready(a) && contacts[a.offerUrl]?.auto !== false) return startBatch([a], auto);
     const link = siteUrl(a);
     if (link) window.open(link, '_blank', 'noopener,noreferrer');
   }
   function actions(a: Application, detail = false) {
     const link = siteUrl(a);
     const info = contacts[a.offerUrl];
-    const assisted = ready(a) && posting(link) && cvFile && profile.name.trim() && profile.email;
+    const assisted =
+      info?.auto !== false && ready(a) && posting(link) && cvFile && profile.name.trim() && profile.email;
     if (a.sentAt || ['sent', 'replied', 'rejected'].includes(a.status)) return null;
     const pending = pendingMail(a);
     if (pending)
@@ -811,6 +837,9 @@ function App() {
     if (info?.closed) return <small>Offre indisponible · vérifie le site</small>;
     return (
       <div className="send-actions">
+        {detail && posting(link) && info?.auto === false && (
+          <small>URL non autorisée pour Playwright. Le lien ouvre le formulaire manuel.</small>
+        )}
         {byMail(a) && (
           <button
             className="button button-primary"
@@ -1177,6 +1206,7 @@ function App() {
           )}
           {view === 'search' && (
             <Search
+              save={session.save}
               prepare={(rows) => {
                 if (aiGenerating) return;
                 const batch = rows.map((e) => ({
@@ -1205,7 +1235,17 @@ function App() {
               items={applications}
               add={(job) =>
                 setApplications((current) => [
-                  { ...newApplication(), ...job, kind: 'offer', description: job.description.slice(0, 7000) },
+                  {
+                    ...newApplication(),
+                    company: job.company,
+                    position: job.position,
+                    kind: 'offer',
+                    manual: job.manual,
+                    reference: job.reference,
+                    deadline: job.deadline,
+                    offerUrl: job.offerUrl,
+                    description: job.description.slice(0, 7000),
+                  },
                   ...current,
                 ])
               }
@@ -1668,10 +1708,26 @@ function App() {
                   </div>
                   <div className="form-grid">
                     <Field
-                      label="Nom et prénom"
+                      label="Nom complet"
                       value={profile.name}
                       onChange={(value) => updateProfile('name', value)}
                     />
+                    <details className="field full">
+                      <summary>Prénom et nom composés pour les formulaires</summary>
+                      <Field
+                        label="Prénom(s)"
+                        value={profile.givenName || ''}
+                        onChange={(value) => updateProfile('givenName', value)}
+                      />
+                      <Field
+                        label="Nom de famille"
+                        value={profile.familyName || ''}
+                        onChange={(value) => updateProfile('familyName', value)}
+                      />
+                      <small>
+                        Si tu les renseignes, vérifie que les deux champs correspondent au nom complet.
+                      </small>
+                    </details>
                     <Field
                       label="E-mail"
                       value={profile.email}
@@ -2374,6 +2430,7 @@ function ApplicationDetail({
               onChange={(event) =>
                 onUpdate({
                   letter: event.target.value,
+                  letterSource: 'Correction manuelle',
                   status: application.sentAt
                     ? application.status
                     : event.target.value.trim()
@@ -2384,8 +2441,8 @@ function ApplicationDetail({
               placeholder="La lettre personnalisée apparaîtra ici. Tu peux ensuite la modifier directement."
             />
             <small className="field-hint">
-              Relis les noms, les missions et chaque affirmation avant l’envoi. Tu peux corriger le texte
-              directement.
+              {application.letterSource} · Relis les noms, les missions et chaque affirmation avant l’envoi.
+              Tu peux corriger le texte directement.
             </small>
           </div>
         </div>

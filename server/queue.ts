@@ -5,7 +5,7 @@ import { db, documentVersion, hash, transaction, workspace, sync } from './store
 import { posting } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
-import { readBackup } from '../src/lib/backup.js';
+import { readBackup, profile as candidate } from '../src/lib/backup.js';
 
 const day = 86400000;
 function setting(name: string, initial: number, max: number) {
@@ -40,6 +40,7 @@ const message = z.object({
 export type Message = z.infer<typeof message> & {
   profile: CandidateProfile;
   snapshot: string;
+  detected?: boolean;
   proof?: unknown;
 };
 const input = z.object({
@@ -51,6 +52,7 @@ const input = z.object({
   revision: z.string().optional(),
   profile: z.unknown().optional(),
   requestId: z.string().uuid().optional(),
+  cooldown: z.number().int().min(1).max(3650).optional(),
 });
 type Batch = z.input<typeof input>;
 type Row = {
@@ -113,6 +115,7 @@ function eligible(
   mode: string,
   profile: CandidateProfile,
 ) {
+  if (mode === 'simulation' && m.channel === 'web') return '';
   if (mode !== 'web' && (!validEmail(m.to) || !m.body.trim())) return 'recipient';
   if (mode === 'simulation') return '';
   if (
@@ -157,7 +160,7 @@ export function enqueue(batch: Batch) {
     if (getPlan(id)) return { id, count: 0, excluded: ['replay'] };
     if (cv()?.digest !== b.digest) throw Error('cv_changed');
     const current = workspace(),
-      profile = b.profile as CandidateProfile;
+      profile = candidate.safeParse(b.profile).data ?? (b.profile as CandidateProfile);
     if (
       b.mode !== 'simulation' &&
       (!b.approved ||
@@ -185,7 +188,7 @@ export function enqueue(batch: Batch) {
         m = parsed.success ? parsed.data : null;
       const a = m ? applications.get(m.id) : undefined;
       const mode = b.mode === 'mixed' ? m?.channel || 'web' : b.mode;
-      const ref = m && posting(m.url)?.api;
+      const ref = m && m.kind !== 'spontaneous' && posting(m.url)?.api;
       const identity = m ? ref || 'employer:' + fold(m.company) : '';
       let reason = m ? eligible(m, a, mode, profile) : 'invalid';
       const legacy = m ? hash([m.to, m.company, m.subject].join('|').toLowerCase()) : '';
@@ -199,10 +202,32 @@ export function enqueue(batch: Batch) {
  (?<>'simulation' and mode<>'simulation' and (state in ('attente','préparation','prêt','envoi engagé','prérempli','incertain','intervention') or
  (state in ('accepté SMTP','confirmé web','confirmé manuellement','envoyé') and (?=1 or updated>?)))))`,
           )
-          .get(identity, m.id, legacy, mode, id, mode, +!!ref, now - cooldown * day)
+          .get(
+            identity,
+            m.id,
+            legacy,
+            mode,
+            id,
+            mode,
+            +!!ref,
+            now - Math.max(cooldown, b.cooldown || 0) * day,
+          )
       )
         reason = 'duplicate';
-      const state = reason === 'duplicate' ? 'doublon' : reason ? 'exclu' : 'attente';
+      if (
+        !reason &&
+        m &&
+        mode === 'smtp' &&
+        current?.applications.some(
+          (other: Application) =>
+            other.emailOptOut &&
+            (other.detectedEmail?.toLowerCase() === m.to.toLowerCase() ||
+              (m.kind === 'spontaneous' && fold(other.company) === fold(m.company))),
+        )
+      )
+        reason = 'refused';
+      const state =
+        reason === 'duplicate' ? 'doublon' : reason === 'expired' ? 'expiré' : reason ? 'exclu' : 'attente';
       if (reason) excluded.push(reason);
       else count++;
       const packet =
@@ -212,6 +237,7 @@ export function enqueue(batch: Batch) {
               profile,
               snapshot: freeze(a),
               deadline: a?.deadline ? Date.parse(a.deadline) : undefined,
+              detected: !!a?.detectedEmail && a.detectedEmail === m.to,
               proof: a
                 ? {
                     type: a.detectedEmail === m.to ? 'détectée et validée' : 'saisie validée',
@@ -358,6 +384,16 @@ export function worker(
         if (t.mode !== 'simulation') {
           const current = workspace();
           if (
+            t.mode === 'smtp' &&
+            current?.applications.some(
+              (x: Application) =>
+                x.emailOptOut &&
+                (x.detectedEmail?.toLowerCase() === m.to.toLowerCase() ||
+                  (m.kind === 'spontaneous' && fold(x.company) === fold(m.company))),
+            )
+          )
+            throw new Halt('refused');
+          if (
             !current ||
             hash('profile' + JSON.stringify(current.profile)) !== plan.profile ||
             freeze(current.applications.find((a: Application) => a.id === m.id)) !== m.snapshot
@@ -393,8 +429,7 @@ export function worker(
         const dns = x.code === 'EDNS',
           auth = x.code === 'EAUTH' || status === 535;
         const temporary = status >= 400 && status < 500;
-        const known =
-          dns || auth || temporary || status >= 500 || x.command === 'CONN' || x.code === 'ECONNECTION';
+        const known = dns || auth || temporary || status >= 500 || x.command === 'CONN';
         const safe = !t.exposed || (t.mode === 'smtp' && known);
         const plan = getPlan(row.campaign);
         if (safe) db.prepare('update tasks set exposed=0,committed=0,charged=null where id=?').run(id);
@@ -515,6 +550,9 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
     res.sendStatus(204);
   });
   app.post('/api/stop', (_, res) => {
+    db.exec(
+      "update rules set enabled=0,state='arrêtée';update drafts set state='pause' where state='attente'",
+    );
     control('all', 'stop');
     res.sendStatus(204);
   });

@@ -11,6 +11,8 @@ export interface CandidateProfile {
   skills: string[];
   tools: string[];
   experience: string;
+  givenName?: string;
+  familyName?: string;
 }
 
 export interface Application {
@@ -41,4 +43,9 @@ export interface AppConfig {
   aiReady: boolean;
   usage?: { calls: number; tokens: number; cost: number | null };
   smtpReady: boolean;
+  chromeReady?: boolean;
+  authorizedCount?: number;
+  cooldown?: number;
+  aiLimit?: number;
+  aiBudget?: string | null;
 }

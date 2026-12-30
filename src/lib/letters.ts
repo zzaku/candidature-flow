@@ -1,4 +1,4 @@
-import type { Application, CandidateProfile } from '../types';
+import type { Application, CandidateProfile } from '../types.js';
 
 function clean(value: string): string {
   return value.trim().replace(/\s+/g, ' ');

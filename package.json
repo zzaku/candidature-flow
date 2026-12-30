@@ -9,7 +9,8 @@
     "start": "tsx server/index.ts",
     "typecheck": "tsc -b --pretty && tsc -p tsconfig.server.json",
     "test": "node --check extension/content.js && node --check extension/popup.js && node --import ./tests/offline.mjs --import tsx --test tests/*.test.mjs",
-    "restore": "tsx server/restore.ts"
+    "restore": "tsx server/restore.ts",
+    "login": "node scripts/login.mjs"
   },
   "dependencies": {
     "csv-parse": "^7.0.3",
