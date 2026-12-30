@@ -2,7 +2,10 @@ import { allowed } from './access.js';
 export { allowed } from './access.js';
 import { remembered } from '../shared/answers.js';
 import { chromium, type Page } from 'playwright-core';
-import { posting } from '../shared/posting.js';
+import { platformApplication } from './bpceForm.js';
+import type { Choices } from '../shared/bpce.js';
+import { challenge, bpceRoute } from './bpceNotices.js';
+import { posting, bpceId, bpceForm } from '../shared/posting.js';
 import type { CandidateProfile } from '../src/types.js';
 import '../extension/fields.js';
 import { clearPointer, point } from './pointer.js';
@@ -11,7 +14,8 @@ import { windowLimit } from '../shared/live.js';
 declare global {
   var classifyFlowField: (attributes: string[], type: string) => string;
 }
-type Packet = {
+export type Packet = {
+  bpce?: Choices;
   url: string;
   uuid?: string;
   profile: CandidateProfile;
@@ -22,9 +26,7 @@ type Packet = {
   live?: Tracker;
   resume?: boolean;
 };
-type Outcome = { reason: string; confirmed?: boolean; uncertain?: boolean; filled?: boolean };
-const challenge =
-  'iframe[src*="captcha" i],[class*="captcha" i],[id*="captcha" i],[data-sitekey],input[type=password]';
+export type Outcome = { reason: string; confirmed?: boolean; uncertain?: boolean; filled?: boolean };
 const selector = 'input:not([type=hidden],[type=button],[type=submit]),textarea,select';
 const root = 'form[data-flow-root]';
 const submit = root + ' button[type=submit]';
@@ -40,6 +42,7 @@ const portals = {
 export function sameReference(link: string, initial: string, uuid?: string) {
   const a = posting(initial);
   if (!a) return false;
+  if (bpceId(initial)) return bpceRoute(link, initial);
   try {
     const u = new URL(link),
       base = new URL(initial);
@@ -492,6 +495,21 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
   if (!response?.ok() || !safe(page, p))
     return { reason: response?.status() === 403 ? 'forbidden' : 'destination' };
   opened?.();
+  if (bpceId(p.url)) {
+    if (await page.locator(challenge).count()) return { reason: 'captcha' };
+    if (!bpceForm(p.url)) {
+      // The Oracle email screen is an authentication step with a separate legal decision.
+      return { reason: 'login' };
+    }
+    await page
+      .locator('form.apply-main-form input[name=last_name]')
+      .waitFor({ timeout: 10000 })
+      .catch(() => {});
+    await stable(page);
+    if (!safe(page, p)) return { reason: 'destination' };
+    if (await page.locator(challenge).count()) return { reason: 'captcha' };
+    return platformApplication(page, p, auto);
+  }
   const result = await advance(page, p);
   if ('message' in result) {
     if (
@@ -574,7 +592,8 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
 }
 export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
   const ref = posting(p.url);
-  if (!ref || !allowed(p.url) || !p.guard) return { reason: 'destination' };
+  const form = bpceForm(p.url);
+  if (!ref || !allowed(p.url) || !p.guard || (form && !allowed(form))) return { reason: 'destination' };
   if (active.size + opening.size >= windowLimit || active.has(ref.api) || opening.has(ref.api))
     return { reason: 'windows' };
   opening.add(ref.api);

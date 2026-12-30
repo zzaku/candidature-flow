@@ -7,14 +7,18 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { defaultProfile } from '../src/data.ts';
 test(
-  'sept dossiers publics prêts, vérification, permission, annulation et révocation',
-  { timeout: 55000 },
+  'BPCE, sept dossiers prêts, autorisation, révocation, envoi groupé, notices et reçu',
+  { timeout: 85000 },
   async (t) => {
     const url = 'http://127.0.0.1:19127';
-    const child = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
-      env: { ...process.env, PORT: '19127' },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
+    const child = spawn(
+      process.execPath,
+      ['--import', './tests/bpce-portal.mjs', '--import', 'tsx', 'server/index.ts'],
+      {
+        env: { ...process.env, PORT: '19127' },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      },
+    );
     t.after(async () => {
       if (child.exitCode === null) {
         child.kill();
@@ -40,7 +44,12 @@ test(
     const page = await browser.newPage({ viewport: { width: 375, height: 780 } });
     page.setDefaultTimeout(9000);
 
-    const profile = { ...defaultProfile, name: 'Camille Test', email: 'camille@example.org' };
+    const profile = {
+      ...defaultProfile,
+      name: 'Camille Test',
+      phone: '06 12 34 56 78',
+      email: 'camille@example.org',
+    };
     const applications = Array.from({ length: 7 }, (_, i) => ({
       id: crypto.randomUUID(),
       company: 'Entreprise test',
@@ -91,19 +100,87 @@ test(
     await page.getByText('Autoriser et continuer (7)').click();
     await page.locator('.review').waitFor({ state: 'hidden' });
     assert.equal(prompts, 2);
-    assert.equal(db.prepare('select count(*) n from permissions').get().n, 7);
+    assert.equal(db.prepare('select count(*) n from permissions').get().n, 14);
     assert.equal(db.prepare('select count(*) n from tasks').get().n, 0);
     await page.locator('.mobile-menu').click();
     await page.getByRole('button', { name: /Configuration/ }).click();
-    await page.getByText('Sites autorisés (7)').click();
+    await page.getByText('Sites autorisés (14)').click();
     await page.getByRole('button', { name: 'Retirer', exact: true }).first().click();
-    await page.getByText('Sites autorisés (6)').waitFor();
+    await page.getByText('Sites autorisés (13)').waitFor();
     const post = async (path, payload) =>
       fetch(url + path, {
         method: 'POST',
         headers: { origin: url, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+    await page.locator('.mobile-menu').click();
+    await page.getByRole('button', { name: /Mes candidatures/ }).click();
+    const header = page.locator('thead input');
+    if (await header.isChecked()) await header.uncheck();
+    const checks = page.locator('tbody input[type=checkbox]');
+    for (let i = 0; i < 6; i++) await checks.nth(i).check();
+    await page.getByText('Enchaîner les sites (6)').click();
+    const dialog = page.locator('dialog.review');
+    const automatic = dialog.getByRole('checkbox', { name: /Envoyer automatiquement/ });
+    assert.equal(await automatic.isChecked(), false);
+    await automatic.check();
+    const go = dialog.getByRole('button', { name: /continuer.*6/i });
+    assert.ok(await go.isDisabled());
+    await dialog.getByText('Lire les deux notices BPCE').click();
+    const title = dialog.getByRole('combobox', { name: 'Civilité' });
+    await title.selectOption({ label: 'Mme' });
+    await dialog.locator('summary').filter({ hasText: 'Traitement des données' }).click();
+    await dialog.getByText('Exemple de notice', { exact: false }).first().waitFor();
+    assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    const legal = dialog.getByRole('checkbox', { name: /J’ai lu/ });
+    assert.equal(await legal.isChecked(), false);
+    await legal.check();
+    assert.ok(await go.isDisabled());
+    await dialog.getByRole('combobox', { name: /Autres offres/ }).selectOption('no');
+    assert.ok(await go.isEnabled());
+    page.removeAllListeners('dialog');
+    const confirmations = [];
+    page.on('dialog', (d) => {
+      confirmations.push(d.message());
+      return d.accept();
+    });
+    const capture = page.waitForRequest((r) => r.url().endsWith('/api/queue') && r.method() === 'POST');
+    await go.click();
+    const payload = (await capture).postDataJSON();
+    assert.equal(payload.items.length, 6);
+    assert.ok(payload.items.every((x) => x.auto && x.bpce.processing && x.bpce.future === false));
+    assert.equal(confirmations.at(-1).match(/envoi automatique/g).length, 6);
+    await page.getByRole('heading', { name: 'Sessions' }).waitFor();
+    await page.close();
+    for (let i = 0; i < 225; i++) {
+      const n = db
+        .prepare(
+          "select count(*) n from tasks where state in ('confirmé web','intervention','incertain','exclu','erreur avant transmission')",
+        )
+        .get().n;
+      if (n === 6) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const jobs = db.prepare('select state,reason,committed,attempts from tasks order by id').all();
+    assert.deepEqual(
+      jobs.map((x) => [x.state, x.reason, x.committed, x.attempts]),
+      [
+        ['confirmé web', '', 1, 1],
+        ['confirmé web', '', 1, 1],
+        ['intervention', 'choices', 0, 1],
+        ['incertain', 'confirmation', 1, 1],
+        ['intervention', 'choices', 0, 1],
+        ['intervention', 'captcha', 0, 1],
+      ],
+    );
+    const replay = await post('/api/queue', payload);
+    assert.equal((await replay.json()).count, 0);
+    const stale = await post('/api/queue', {
+      ...payload,
+      requestId: crypto.randomUUID(),
+      items: [payload.items[0]],
+    });
+    assert.deepEqual((await stale.json()).excluded, ['choices']);
     const stored = await (await fetch(url + '/api/workspace')).json();
     const sent = {
       ...applications[0],

@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { post } from './Sessions';
 import { answerNames, type Answers } from '../shared/answers';
 import type { Application } from './types';
+import { bpceForm } from '../shared/posting';
+import type { Choices, Preview } from '../shared/bpce';
 import { siteUrl } from '../shared/contact';
 import './upgrade.css';
 
 export type Check = { id: string; auto: boolean; eligible: boolean; urls: string[]; reason: string };
-export type Review = { results: Check[]; missing: string[]; targets: Application[] };
+export type Review = { results: Check[]; missing: string[]; targets: Application[]; revision: string };
 export function SiteReview({
   review,
   close,
@@ -16,7 +18,11 @@ export function SiteReview({
 }: {
   review: Review;
   close: () => void;
-  launch: (rows: Application[], auto: boolean) => Promise<void>;
+  launch: (
+    rows: Application[],
+    automated: string[],
+    bpce?: { requestId: string; choices: Choices },
+  ) => Promise<void>;
   mark: (id: string) => void;
   changed: () => void;
 }) {
@@ -38,8 +44,40 @@ export function SiteReview({
     .filter((x) => x.a && !done.includes(x.id));
   const selected = rows.filter((r) => r.eligible && !omit.includes(r.id));
   const urls = [...new Set(selected.flatMap((r) => r.urls))];
+  const platforms = selected.filter((r) => r.auto && bpceForm(r.a.offerUrl));
+  const [preview, show] = useState<Preview>();
+  const [title, setTitle] = useState<Choices['title'] | ''>('');
+  const [accepted, accept] = useState(false);
+  const [future, choose] = useState('');
+  function resetChoices() {
+    show(undefined);
+    accept(false);
+    choose('');
+    setTitle('');
+  }
+  const needChoices = automatic && platforms.length > 0;
+  const approval =
+    needChoices && preview && title && accepted && future
+      ? {
+          requestId: preview.requestId,
+          choices: { title, digest: preview.digest, processing: true as const, future: future === 'yes' },
+        }
+      : undefined;
+  async function loadNotices() {
+    setBusy(true);
+    setError('');
+    resetChoices();
+    try {
+      show(await post('/api/bpce/notices', { revision: review.revision, ids: platforms.map((x) => x.id) }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const item = manual === undefined ? undefined : rows[manual];
   async function run() {
+    if (busy || (needChoices && !approval)) return;
     setError('');
     setBusy(true);
     try {
@@ -55,7 +93,8 @@ export function SiteReview({
       }
       await launch(
         selected.map((r) => r.a),
-        automatic,
+        automatic ? selected.filter((r) => r.auto).map((r) => r.id) : [],
+        approval,
       );
       close();
     } catch (e) {
@@ -142,11 +181,12 @@ export function SiteReview({
                 <label>
                   <input
                     type="checkbox"
-                    disabled={!r.eligible}
+                    disabled={!r.eligible || busy}
                     checked={r.eligible && !omit.includes(r.id)}
-                    onChange={(e) =>
-                      setOmit(e.target.checked ? omit.filter((id) => id !== r.id) : [...omit, r.id])
-                    }
+                    onChange={(e) => {
+                      resetChoices();
+                      setOmit(e.target.checked ? omit.filter((id) => id !== r.id) : [...omit, r.id]);
+                    }}
                   />
                   {r.a.company} · {r.a.position}
                 </label>
@@ -171,18 +211,98 @@ export function SiteReview({
           </div>
           {selected.some((r) => r.auto) && (
             <label className="inline-check">
-              <input type="checkbox" checked={automatic} onChange={(e) => setAuto(e.target.checked)} />{' '}
-              Autoriser le clic final sur {selected.filter((r) => r.auto).length} formulaire(s) compatible(s)
-              après les contrôles
+              <input
+                type="checkbox"
+                checked={automatic}
+                disabled={busy}
+                onChange={(e) => {
+                  resetChoices();
+                  setAuto(e.target.checked);
+                }}
+              />{' '}
+              Envoyer automatiquement après validation du lot ({selected.filter((r) => r.auto).length})
             </label>
           )}
+          {needChoices && (
+            <section className="bpce-decisions">
+              <h3>Mes choix pour BPCE ({platforms.length})</h3>
+              <p>
+                Ces choix valent pour ce lot uniquement. La lettre sera saisie en texte dans le champ de
+                motivation et ton CV sera joint en PDF. En cas de texte différent ou de question
+                supplémentaire, le dossier concerné s’arrête dans Chrome.
+              </p>
+              {!preview ? (
+                <button className="button button-outline" disabled={busy} onClick={loadNotices}>
+                  {busy ? 'Lecture des notices…' : 'Lire les deux notices BPCE'}
+                </button>
+              ) : (
+                <>
+                  <label>
+                    Civilité{' '}
+                    <select value={title} onChange={(e) => setTitle(e.target.value as Choices['title'])}>
+                      <option value="">Choisir</option>
+                      <option>Mme</option>
+                      <option>M.</option>
+                    </select>
+                  </label>
+                  {preview.notices.map((n, i) => (
+                    <div key={i}>
+                      <details>
+                        <summary>
+                          {i
+                            ? 'Propositions de postes et informations métiers'
+                            : 'Traitement des données de candidature'}{' '}
+                          · texte intégral
+                        </summary>
+                        <div tabIndex={0} className="terms">
+                          {n.text}
+                        </div>
+                      </details>
+                      <p>{n.prompt}</p>
+                      {i === 0 ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={accepted}
+                            onChange={(e) => accept(e.target.checked)}
+                          />
+                          J’ai lu, compris et j’accepte le traitement des données pour ces candidatures.
+                        </label>
+                      ) : (
+                        <label>
+                          Autres offres et informations métiers
+                          <select value={future} onChange={(e) => choose(e.target.value)}>
+                            <option value="">Choisir</option>
+                            <option value="yes">J’accepte</option>
+                            <option value="no">Je n’accepte pas</option>
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+              <small>
+                La lecture ouvre le premier formulaire public sans transmettre ton dossier. Les deux notices
+                sont contrôlées à nouveau sur chaque formulaire. La case d’abonnement par e-mail reste
+                décochée.
+              </small>
+            </section>
+          )}
           <div className="session-actions">
-            <button className="button button-outline" onClick={() => setManual(0)}>
+            <button
+              className="button button-outline"
+              disabled={busy}
+              onClick={() => {
+                resetChoices();
+                setManual(0);
+              }}
+            >
               Parcourir manuellement
             </button>
             <button
               className="button button-primary"
-              disabled={busy || !selected.length || !!review.missing.length}
+              disabled={busy || !selected.length || !!review.missing.length || (needChoices && !approval)}
               onClick={run}
             >
               {urls.length ? 'Autoriser et continuer' : 'Continuer'} ({selected.length})
