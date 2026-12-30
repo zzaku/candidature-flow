@@ -64,6 +64,10 @@ test('mobile, CSV local, aperçu, règle simulée et révocation', { timeout: 55
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
   assert.equal(await fits(), true);
   await navigate('Sessions');
+  await page.getByText('Voir la démo').click();
+  assert.equal(await page.locator('.live-cursor').count(), 2);
+  assert.equal(await fits(), true);
+  await page.getByText('Quitter la démo').click();
   await page.getByRole('button', { name: 'Simuler maintenant' }).click();
   await page
     .getByText(/simulation · simulé/)

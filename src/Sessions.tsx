@@ -1,5 +1,6 @@
+import { LiveBoard } from './LiveBoard';
 import { Automation } from './Automation';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Application, CandidateProfile, AppConfig } from './types';
 type Job = {
   id: number;
@@ -73,6 +74,8 @@ export function useSessions(profile: CandidateProfile, applications: Application
     [offline, setOffline] = useState(false);
   const revision = useRef(localStorage.getItem('flow.revision') || undefined),
     chain = useRef(Promise.resolve(''));
+  const wake = useRef<() => void>(() => {});
+  const refreshSoon = useCallback(() => wake.current(), []);
   function save() {
     const run = chain.current
       .catch(() => {})
@@ -96,8 +99,19 @@ export function useSessions(profile: CandidateProfile, applications: Application
   useEffect(() => {
     let cursor = 0,
       cancel = false,
+      fetching = false,
+      pending = false,
       timer: number;
+    wake.current = () => {
+      if (fetching) pending = true;
+      else {
+        clearTimeout(timer);
+        timer = window.setTimeout(refresh, 60);
+      }
+    };
     async function refresh() {
+      fetching = true;
+      pending = false;
       let delay = 2500;
       try {
         const res = await fetch('/api/events?after=' + cursor, { signal: AbortSignal.timeout(8000) });
@@ -117,17 +131,25 @@ export function useSessions(profile: CandidateProfile, applications: Application
           });
         if (data.events.length === 200) delay = 0;
       } catch {
-        setOffline(true);
+        if (!cancel) setOffline(true);
       }
-      if (!cancel) timer = window.setTimeout(refresh, delay);
+      fetching = false;
+      if (!cancel) timer = window.setTimeout(refresh, pending ? 60 : delay);
     }
     void refresh();
     return () => {
       cancel = true;
+      wake.current = () => {};
       clearTimeout(timer);
     };
   }, []);
-  return { queue, quota, issue: offline ? 'Serveur indisponible. Dernier état connu.' : issue, save };
+  return {
+    queue,
+    quota,
+    issue: offline ? 'Serveur indisponible. Dernier état connu.' : issue,
+    save,
+    refreshSoon,
+  };
 }
 export function Sessions({
   session,
@@ -146,14 +168,24 @@ export function Sessions({
     [message, notify] = useState('');
   const run = (url: string, data?: unknown) =>
     post(url, data)
-      .then(() => notify('Action enregistrée.'))
+      .then(() => {
+        session.refreshSoon();
+        notify(url.startsWith('/api/form/') ? 'Formulaire affiché dans Chrome.' : 'Action enregistrée.');
+      })
       .catch((e) => notify(e.message));
   const keys = ['campaign', 'state', 'reason', 'mode', 'company'] as const;
-  const visible = queue.filter((j) => keys.every((k) => !filters[k] || filters[k] === j[k]));
+  const needsReview = (j: Job) => ['intervention', 'prérempli', 'incertain'].includes(j.state);
+  const review = queue.filter(needsReview);
+  const visible = (filters.review ? review : queue).filter((j) =>
+    keys.every((k) => !filters[k] || filters[k] === j[k]),
+  );
   const when = (n: number) => new Date(n).toLocaleString('fr-FR');
   return (
     <section className="panel discovery sessions">
       <h2>Sessions</h2>
+      <LiveBoard jobs={queue} reasons={reasons} command={run} refreshSoon={session.refreshSoon} />
+      {issue && <p role="alert">{issue}</p>}
+      <p role="status">{message}</p>
       <Automation />
       <p>
         Chrome via Playwright · extension manuelle séparée · CV {cv ? 'enregistré' : 'manquant'} · SMTP{' '}
@@ -174,8 +206,6 @@ export function Sessions({
         </p>
       )}
       <p>Un accord SMTP indique que le serveur a accepté le message. La livraison reste à vérifier.</p>
-      {issue && <p role="alert">{issue}</p>}
-      <p role="status">{message}</p>
       <div className="session-actions">
         <button
           className="button button-outline"
@@ -216,6 +246,19 @@ export function Sessions({
         </button>
       </div>
       <div className="session-actions">
+        {(review.length > 0 || filters.review) && (
+          <button
+            type="button"
+            className={'button ' + (filters.review ? 'button-primary' : 'button-soft')}
+            aria-pressed={!!filters.review}
+            onClick={() => {
+              set(filters.review ? {} : { review: 'yes' });
+              more(40);
+            }}
+          >
+            {filters.review ? 'Tous les dossiers' : 'À vérifier (' + review.length + ')'}
+          </button>
+        )}
         {keys.map((k, i) => (
           <label key={k}>
             {['Campagne', 'État', 'Motif', 'Canal', 'Entreprise'][i]}
@@ -278,7 +321,7 @@ export function Sessions({
             {reasons[j.reason] || j.reason} · {j.phase} · {j.attempts} tentative(s) ·{' '}
             {j.state === 'attente' ? 'Dès le ' + when(j.due) : when(j.updated)}
           </p>
-          {['intervention', 'prérempli', 'incertain'].includes(j.state) && (
+          {needsReview(j) && (
             <div className="session-actions">
               {j.mode === 'web' && (
                 <button className="button button-soft" onClick={() => run('/api/form/' + j.id)}>
