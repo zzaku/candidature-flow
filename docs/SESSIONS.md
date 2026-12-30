@@ -6,6 +6,16 @@ Dans Sessions, vérifie la copie du profil et des dossiers. La première synchro
 
 Les tâches sont réservées deux minutes. Le serveur réexamine les baux échus à chaque tour. Les actions susceptibles de transmettre des données ont une intention persistante. Un résultat incertain impose une vérification auprès de l’entreprise. Ne libère le verrou qu’après avoir vérifié l’absence de dépôt et fermé le formulaire. Une ancienne tentative web peut avoir été effectuée hors campagne. Les indications « accepté SMTP », « confirmé web » et « confirmé manuellement » restent distinctes. Les événements du diagnostic excluent textes, URL et coordonnées. Les données de travail privées restent dans la base.
 
+## Suivi des formulaires
+
+1. Essaie **Voir la démo** dans Sessions. Les deux exemples tournent en boucle. Tu peux modifier la vitesse, mettre en pause et quitter sans lancer de tâche. Le direct reprend la priorité dès qu’un lot web démarre.
+2. Dans **Mes candidatures**, sélectionne plusieurs offres compatibles et choisis le nombre de **Sites en parallèle** avant de lancer le lot. La confirmation affiche le maximum simultané et le mode de chaque dépôt. Un seul curseur intervient par formulaire. Les nouveaux lots manuels proposent deux sites en parallèle, avec un maximum de trois. Les campagnes déjà enregistrées gardent un seul site à la fois.
+3. Dans **Sessions**, repère le dossier par sa couleur et son numéro. Chrome affiche une flèche temporaire sur la cible. Le schéma reprend les positions relatives des contrôles visibles. Les coordonnées indiquent le centre de la cible au moment de l’action. Une pièce jointe avec un contrôle invisible peut apparaître uniquement dans le journal. Le cercle dans Sessions indique un clic effectué. Attends **Dépôt confirmé** pour conclure à une confirmation automatique.
+4. **Voir dans Chrome** affiche la fenêtre correspondante. **Suspendre le lot** demande l’arrêt aux prochains contrôles. Une action engagée peut aboutir. Pour une question, un consentement ou un contrôle de sécurité, utilise le filtre **À vérifier**. Un résultat incertain doit être vérifié avant toute autre tentative.
+5. Si quatre fenêtres restent ouvertes pour vérification, les dossiers suivants du lot attendent. Vérifie puis ferme une fenêtre pour libérer une place. La fermeture ne vaut jamais confirmation de dépôt.
+
+Les trois derniers parcours terminés restent disponibles jusqu’à deux minutes. **Revoir les gestes** restitue les 24 dernières actions au maximum. Le sélecteur **Lecture** change la vitesse de la démo et de la relecture. Le suivi peut lisser les gestes rapprochés. Le rythme du navigateur reste indépendant. Les mouvements manuels de la souris, l’extension et les envois par e-mail ne sont pas suivis par les flèches.
+
 ## Mise à jour et retour sur Mac
 
 1. Arrête le serveur et conserve le même navigateur et la même origine. Exporte la sauvegarde JSON. Copie le dossier privé complet, y compris les éventuels fichiers SQLite annexes, hors du dépôt. Garde le .env séparément.

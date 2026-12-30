@@ -752,6 +752,7 @@ function App() {
   const mailTargets = selectedApplications.filter(byMail);
   const sites = selectedApplications.filter((a) => ready(a) && !validEmail(a.email) && siteUrl(a));
   const [autoBatch, setAutoBatch] = useState(false);
+  const [parallelism, setParallelism] = useState(2);
   const webTargets = sites.filter((a) => posting(a.offerUrl) && contacts[a.offerUrl]?.auto !== false);
   const authorized = webTargets.filter((a) => contacts[a.offerUrl]?.auto);
   async function startBatch(targets: Application[], automatic: boolean) {
@@ -761,6 +762,7 @@ function App() {
       return;
     }
     const chosen = targets;
+    const parallel = Math.min(chosen.length, parallelism);
     const description = chosen
       .map(
         (a) =>
@@ -778,7 +780,9 @@ function App() {
       !confirm(
         'Lancer le traitement de ' +
           chosen.length +
-          ' dossier(s) ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
+          ' dossier(s), jusqu’à ' +
+          parallel +
+          ' à la fois ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
           description,
       )
     )
@@ -789,6 +793,7 @@ function App() {
       const result = await post('/api/queue', {
         requestId: crypto.randomUUID(),
         mode: 'web',
+        parallelism: parallel,
         profile,
         revision,
         approved: true,
@@ -1518,7 +1523,7 @@ function App() {
                     </span>
                     {sites.length > 0 && (
                       <span>
-                        Les formulaires compatibles s’enchaînent. Les dossiers à vérifier restent ouverts dans
+                        Suis les curseurs dans Sessions. Les formulaires à vérifier restent ouverts dans
                         Chrome.
                       </span>
                     )}
@@ -1534,6 +1539,21 @@ function App() {
                     </button>
                     {webTargets.length > 0 && (
                       <>
+                        {webTargets.length > 1 && (
+                          <label className="web-parallel">
+                            Sites en parallèle
+                            <select
+                              value={Math.min(parallelism, webTargets.length)}
+                              onChange={(e) => setParallelism(Number(e.target.value))}
+                            >
+                              {[1, 2, 3].slice(0, webTargets.length).map((n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
                         {authorized.length > 0 && (
                           <label>
                             <input

@@ -2,6 +2,9 @@ import { chromium, type Page } from 'playwright-core';
 import { posting } from '../shared/posting.js';
 import type { CandidateProfile } from '../src/types.js';
 import '../extension/fields.js';
+import { clearPointer, point } from './pointer.js';
+import { holdWindow, type Tracker } from './live.js';
+import { windowLimit } from '../shared/live.js';
 declare global {
   var classifyFlowField: (attributes: string[], type: string) => string;
 }
@@ -13,6 +16,7 @@ type Packet = {
   cv: Buffer;
   cover: Buffer;
   guard?: (phase: string) => void;
+  live?: Tracker;
 };
 type Outcome = { reason: string; confirmed?: boolean; uncertain?: boolean; filled?: boolean };
 const challenge =
@@ -190,6 +194,9 @@ async function fill(page: Page, p: Packet) {
         reason = 'validation';
         continue;
       }
+      const uploaded = await point(p.live, el, 'upload', key);
+      if (!safe(page, p) || (await page.locator(challenge).count())) return { count, reason: 'validation' };
+      if (await el.inputValue()) return { count, reason: 'conflict' };
       p.guard?.('upload');
       await el.setInputFiles(
         { name: key === 'cv' ? 'CV.pdf' : 'Lettre.pdf', mimeType: 'application/pdf', buffer },
@@ -206,6 +213,7 @@ async function fill(page: Page, p: Packet) {
         continue;
       }
       await el.evaluate((e, k) => (e.dataset.flowDoc = k), key);
+      uploaded();
       count++;
       continue;
     }
@@ -215,8 +223,6 @@ async function fill(page: Page, p: Packet) {
       continue;
     }
     if (!field.value && !field.readOnly) {
-      if (await el.inputValue()) return { count, reason: 'conflict' };
-      p.guard?.('fill');
       if (field.type === 'select-one') {
         const options = await el.locator('option').allTextContents();
         const matching = options.filter((s) => norm(s) === norm(value));
@@ -224,14 +230,29 @@ async function fill(page: Page, p: Packet) {
           reason = 'validation';
           continue;
         }
+        const selected = await point(p.live, el, 'select', key);
+        if (!safe(page, p) || (await page.locator(challenge).count())) return { count, reason: 'validation' };
+        if (await el.inputValue()) return { count, reason: 'conflict' };
+        p.guard?.('fill');
         await el.selectOption({ label: matching[0] });
+        selected();
       } else {
+        const filled = await point(p.live, el, 'fill', key);
+        if (!safe(page, p) || (await page.locator(challenge).count())) return { count, reason: 'validation' };
+        if (await el.inputValue()) return { count, reason: 'conflict' };
+        p.guard?.('fill');
         await el.fill(value, { timeout: 3500 });
+        filled();
         if (key === 'city' && (await el.getAttribute('role')) === 'combobox') {
           const option = page.getByRole('option', { name: value, exact: true });
           await option.first().waitFor({ timeout: 3000 });
           if ((await option.count()) !== 1) return { count, reason: 'ambiguous' };
+          const clicked = await point(p.live, option, 'option', key);
+          if (!safe(page, p) || (await page.locator(challenge).count()))
+            return { count, reason: 'validation' };
+          p.guard?.('fill');
           await option.click();
+          clicked();
         }
       }
       count++;
@@ -338,6 +359,7 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
   const evidence = new Set<string>(),
     seen = new Set<string>();
   for (let step = 0; step < 8; step++) {
+    if (p.live) p.live.step = step + 1;
     if (signal?.aborted || !safe(page, p)) return halt('destination');
     if (await page.locator(challenge).count()) return halt('captcha');
     await page
@@ -376,12 +398,18 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
       if (href) {
         const next = new URL(href, page.url()).href;
         if (!sameReference(next, p.url, p.uuid) || (p.guard && !allowed(next))) return halt('destination');
+        const opened = await point(p.live, start, 'open');
+        if (!safe(page, p) || (await page.locator(challenge).count())) return halt('validation');
         p.guard?.('open');
         if (!(await page.goto(next, { waitUntil: 'domcontentloaded', timeout: 15000 }))?.ok())
           return halt('destination');
+        opened();
       } else {
+        const clicked = await point(p.live, start, 'start');
+        if (!safe(page, p) || (await page.locator(challenge).count())) return halt('validation');
         p.guard?.('open');
         await start.click({ timeout: 3500 });
+        clicked();
         await page.waitForSelector('form', { timeout: 5500 });
       }
       continue;
@@ -421,8 +449,17 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
     seen.add(signature);
     if (signal?.aborted) return halt('paused');
     const old = await page.locator(root).evaluate((e) => e.innerHTML);
+    const clicked = await point(p.live, next, 'next');
+    if (
+      signal?.aborted ||
+      !safe(page, p) ||
+      (await page.locator(challenge).count()) ||
+      (await page.locator(root).evaluate((e) => e.innerHTML)) !== old
+    )
+      return halt('validation');
     p.guard?.('next');
     await next.click({ timeout: 3500 });
+    clicked();
     await page.waitForFunction(
       (old) => document.querySelector('form[data-flow-root]')?.innerHTML !== old,
       old,
@@ -432,6 +469,7 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
   return halt('ambiguous');
 }
 const active = new Map<string, Page>();
+const opening = new Set<string>();
 export async function focus(url: string) {
   const page = active.get(posting(url)?.api || '');
   if (!page || page.isClosed()) return false;
@@ -441,9 +479,11 @@ export async function focus(url: string) {
 let launch: ReturnType<typeof chromium.launch> | undefined;
 export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Outcome> {
   page.setDefaultTimeout(6000);
+  const opened = p.live?.action('open');
   const response = await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 18000 });
   if (!response?.ok() || !safe(page, p))
     return { reason: response?.status() === 403 ? 'forbidden' : 'destination' };
+  opened?.();
   const result = await advance(page, p);
   if ('message' in result) return { reason: result.reason };
   if (!auto) return { filled: true, reason: 'review' };
@@ -454,8 +494,9 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
   if (await receipt.count()) return { reason: 'confirmation' };
   const target = page.url();
   const check = await fill(page, p);
-  if (check.count || check.reason || (await decision(page, p.url, result.evidence, p.uuid)))
-    return { reason: 'conflict' };
+  if (check.count || check.reason) return { reason: 'conflict' };
+  const clicked = await point(p.live, page.locator(submit), 'submit');
+  if (await decision(page, p.url, result.evidence, p.uuid)) return { reason: 'conflict' };
   if (page.url() !== target || !safe(page, p) || (await receipt.count())) return { reason: 'destination' };
   p.guard?.('submit');
   try {
@@ -469,7 +510,7 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
     );
     const [ack] = await Promise.all([
       response,
-      page.locator(submit).click({ timeout: 3000 }),
+      page.locator(submit).click({ timeout: 3000 }).then(clicked),
       receipt.first().waitFor({ timeout: 12000 }),
     ]);
     if (ack && safe(page, p) && (await receipt.count()) === 1 && (await receipt.isVisible()))
@@ -480,38 +521,52 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
 export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
   const ref = posting(p.url);
   if (!ref || !allowed(p.url) || !p.guard) return { reason: 'destination' };
-  if (active.size >= 4 || active.has(ref.api)) return { reason: 'windows' };
-  launch ??= chromium.launch({ channel: 'chrome', headless: false }).then(
-    (b) => {
-      b.once('disconnected', () => {
-        active.clear();
+  if (active.size + opening.size >= windowLimit || active.has(ref.api) || opening.has(ref.api))
+    return { reason: 'windows' };
+  opening.add(ref.api);
+  let page: Page;
+  try {
+    launch ??= chromium.launch({ channel: 'chrome', headless: false }).then(
+      (b) => {
+        b.once('disconnected', () => {
+          active.clear();
+          launch = undefined;
+        });
+        return b;
+      },
+      (e) => {
         launch = undefined;
-      });
-      return b;
-    },
-    (e) => {
-      launch = undefined;
-      throw e;
-    },
-  );
-  const page = await (await launch).newPage({ serviceWorkers: 'block' });
-  active.set(ref.api, page);
+        throw e;
+      },
+    );
+    page = await (await launch).newPage({ serviceWorkers: 'block' });
+    active.set(ref.api, page);
+  } finally {
+    opening.delete(ref.api);
+  }
   page.on('popup', (popup) => void popup.close().catch(() => {}));
   page.once('close', () => {
-    active.delete(ref.api);
+    if (active.get(ref.api) === page) active.delete(ref.api);
     void page
       .context()
       .close()
       .catch(() => {});
   });
-  p.guard('open');
-  await page.context().route('**/*', (route) => {
-    const req = route.request();
-    if (req.isNavigationRequest() && (!sameReference(req.url(), p.url, p.uuid) || !allowed(req.url())))
-      return route.abort();
-    return route.fallback();
-  });
-  const result = await runPage(page, p, auto);
-  if (result.confirmed) await page.close();
-  return result;
+  try {
+    p.guard('open');
+    await page.context().route('**/*', (route) => {
+      const req = route.request();
+      if (req.isNavigationRequest() && (!sameReference(req.url(), p.url, p.uuid) || !allowed(req.url())))
+        return route.abort();
+      return route.fallback();
+    });
+    const result = await runPage(page, p, auto);
+    if (result.confirmed) await page.close().catch(() => {});
+    return result;
+  } finally {
+    if (p.live && !page.isClosed()) {
+      await clearPointer(page);
+      if (!page.isClosed()) page.once('close', holdWindow(p.live.id));
+    }
+  }
 }
