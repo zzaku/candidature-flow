@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CandidatureFlow</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main>
+    <header><span class="mark">CF</span><div><strong>CandidatureFlow</strong><small>ASSISTANT FORMULAIRE</small></div></header>
+    <p class="intro">Préremplis les champs courants du site carrière ouvert dans l’onglet actif.</p>
+    <label class="upload-label" for="profileFile">Importer le profil JSON exporté depuis l’application</label>
+    <input id="profileFile" type="file" accept="application/json,.json" />
+    <div id="profileState" class="state">Aucun profil importé.</div>
+    <label for="letter">Lettre / message de motivation (facultatif)</label>
+    <textarea id="letter" rows="7" placeholder="Colle la lettre personnalisée pour cette entreprise…"></textarea>
+    <label>CV PDF<input type="file" id="cv" accept=".pdf"/></label>
+    <label>Lettre PDF<input type="file" id="cover" accept=".pdf"/></label>
+    <p>Les fichiers choisis sont transmis au site actif dès le préremplissage. Relance cette action à chaque étape.</p>
+    <button id="fillButton">Préremplir cette page</button>
+    <p class="warning">L’extension ne clique jamais sur « Envoyer » et ne contourne ni captcha ni contrôle anti-robot. Vérifie chaque champ avant de valider.</p>
+    <div id="result" role="status"></div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
