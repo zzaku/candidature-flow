@@ -2,6 +2,8 @@ export function posting(link: string) {
   try {
     const u = new URL(link);
     if (u.protocol !== 'https:' || u.port || u.username || u.password) return;
+    const direct = bpceId(link);
+    if (direct) return { id: direct, api: 'bpce:' + direct };
     const smart = u.pathname.match(/^\/([\w-]+)\/(\d+)(?:-.*)?$/);
     if (u.hostname === 'jobs.smartrecruiters.com' && smart)
       return {
@@ -20,4 +22,29 @@ export function posting(link: string) {
   } catch {
     return;
   }
+}
+
+// BPCE publishes two direct destinations. Neither is a public JSON API.
+export function bpceId(link: string) {
+  try {
+    const u = new URL(link);
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || u.hash) return;
+    if (
+      u.hostname === 'emea3.recruitmentplatform.com' &&
+      u.pathname === '/apply-app/pages/application-form' &&
+      [...u.searchParams.keys()].every((k) => ['jobId', 'langCode'].includes(k)) &&
+      u.searchParams.getAll('jobId').length === 1 &&
+      /^[\w-]{4,100}$/.test(u.searchParams.get('jobId') || '')
+    )
+      return 'platform:' + u.searchParams.get('jobId');
+    const oracle = u.pathname.match(
+      /^\/hcmUI\/CandidateExperience\/fr\/sites\/CX\/job\/((?:WORKDAY_(?:PVR|JR))?\d+)\/apply\/email\/?$/,
+    );
+    if (
+      oracle &&
+      u.hostname === 'ekez.fa.em2.oraclecloud.com' &&
+      [...u.searchParams.keys()].every((k) => ['utm_medium', 'utm_source'].includes(k))
+    )
+      return 'oracle:' + oracle[1];
+  } catch {}
 }

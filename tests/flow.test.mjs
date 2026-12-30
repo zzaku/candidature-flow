@@ -225,7 +225,20 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
       profile: { ...defaultProfile, name: 'Test Exemple', email: 'test@example.org' },
     },
   );
-  await mixed.route('**/api/contact', (r) => r.fulfill({ json: { email: '', apply: '', closed: false } }));
+  await mixed.route('**/api/contact', (r) =>
+    r.fulfill({ json: { email: '', apply: '', closed: false, auto: true } }),
+  );
+  await mixed.route('**/api/preflight', (r) =>
+    r.fulfill({
+      json: {
+        missing: [],
+        results: r
+          .request()
+          .postDataJSON()
+          .ids.map((id) => ({ id, eligible: true, auto: true, urls: [], reason: 'Offre vérifiée' })),
+      },
+    }),
+  );
   let simulated;
   await mixed.route('**/api/queue', (r) => {
     if (r.request().method() === 'GET') return r.fulfill({ json: [] });

@@ -67,6 +67,9 @@ test('mobile, CSV local, aperçu, règle simulée et révocation', { timeout: 55
   await page.getByText('Voir la démo').click();
   assert.equal(await page.locator('.live-cursor').count(), 2);
   assert.equal(await fits(), true);
+  await page.getByText('Agrandir', { exact: true }).first().click();
+  assert.ok(await page.locator('.enlarged .live-map').evaluate((e) => e.clientHeight >= 296));
+  await page.getByText('Réduire', { exact: true }).first().click();
   await page.getByText('Quitter la démo').click();
   await page.getByRole('button', { name: 'Simuler maintenant' }).click();
   await page
@@ -79,4 +82,37 @@ test('mobile, CSV local, aperçu, règle simulée et révocation', { timeout: 55
     .getByText(/révoquée/)
     .first()
     .waitFor();
+  await navigate('Recherche');
+  await page.getByText('Gérer les portails et importer des offres').click();
+  await page.locator('input[accept=".csv,.eml"]').setInputFiles({
+    name: 'demo2.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(
+      'entreprise;poste;ville;url\n' +
+        Array.from({ length: 11 }, (_, i) => 'Démo;Poste ' + i + ';Paris;https://example.org/page/' + i).join(
+          '\n',
+        ),
+    ),
+  });
+  await page.getByText(/11 offre\(s\) ajoutée/).waitFor();
+  await page.locator('.start-search').click();
+  await page
+    .getByRole('checkbox', { name: /^Inclure / })
+    .first()
+    .check();
+  await page.getByRole('button', { name: 'Suivant', exact: true }).click();
+  await page.getByRole('button', { name: 'Précédent', exact: true }).waitFor();
+  await page
+    .getByRole('checkbox', { name: /^Inclure / })
+    .last()
+    .check();
+  await page.getByRole('button', { name: 'Aperçu (2)' }).click();
+  await page.getByRole('button', { name: /Ajouter 2 brouillons/ }).click();
+  await page.getByText('Déjà ajouté', { exact: true }).first().waitFor();
+  await page.getByRole('button', { name: 'Précédent', exact: true }).click();
+  await page.getByRole('button', { name: 'Suivant', exact: true }).waitFor();
+  await page.getByText('Déjà ajouté', { exact: true }).first().waitFor();
+  await page.getByLabel('Sélectionner tous les résultats filtrés').check();
+  await page.getByRole('button', { name: 'Aperçu (10)' }).waitFor();
+  assert.equal(await fits(), true);
 });

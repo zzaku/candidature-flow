@@ -1,3 +1,6 @@
+import { allowed } from './access.js';
+export { allowed } from './access.js';
+import { remembered } from '../shared/answers.js';
 import { chromium, type Page } from 'playwright-core';
 import { posting } from '../shared/posting.js';
 import type { CandidateProfile } from '../src/types.js';
@@ -17,6 +20,7 @@ type Packet = {
   cover: Buffer;
   guard?: (phase: string) => void;
   live?: Tracker;
+  resume?: boolean;
 };
 type Outcome = { reason: string; confirmed?: boolean; uncertain?: boolean; filled?: boolean };
 const challenge =
@@ -52,12 +56,6 @@ export function sameReference(link: string, initial: string, uuid?: string) {
   } catch {
     return false;
   }
-}
-export function allowed(url: string) {
-  return (process.env.AUTHORIZED_APPLICATION_URLS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .includes(url);
 }
 function safe(page: Page, p: Packet) {
   return sameReference(page.url(), p.url, p.uuid) && (!p.guard || allowed(page.url()));
@@ -153,6 +151,16 @@ async function fill(page: Page, p: Packet) {
       ))
   )
     return { count, reason: 'conflict' };
+  const classify = (field: { attrs: string[]; type: string }) => {
+    const standard = globalThis.classifyFlowField(field.attrs, field.type);
+    if (!['optional', 'unknown'].includes(standard)) return standard;
+    const saved = remembered(field.attrs, field.type);
+    if (saved && p.profile.answers?.[saved]) {
+      values[saved] = p.profile.answers[saved]!;
+      return saved;
+    }
+    return standard;
+  };
   const fields = await inspect(page);
   if (!fields.length) return { count, reason: 'ambiguous' };
   const action = await page.locator(root).evaluate((e) => (e as HTMLFormElement).action);
@@ -160,7 +168,7 @@ async function fill(page: Page, p: Packet) {
     return { count, reason: 'destination' };
   const phone = (s: string) => s.replace(/[^+0-9]/g, '').replace(/^00/, '+');
   for (const field of fields) {
-    const key = globalThis.classifyFlowField(field.attrs, field.type);
+    const key = classify(field);
     if (
       field.value &&
       field.type !== 'select-one' &&
@@ -171,7 +179,7 @@ async function fill(page: Page, p: Packet) {
   }
   const used = new Set<string>();
   for (const field of fields) {
-    const key = globalThis.classifyFlowField(field.attrs, field.type);
+    const key = classify(field);
     const el = page.locator(root + ' [data-flow-index="' + field.index + '"]');
     if (key === 'optional' && !field.required) continue;
     if (['unknown', 'sensitive', 'optional'].includes(key)) {
@@ -485,7 +493,53 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
     return { reason: response?.status() === 403 ? 'forbidden' : 'destination' };
   opened?.();
   const result = await advance(page, p);
-  if ('message' in result) return { reason: result.reason };
+  if ('message' in result) {
+    if (
+      !p.resume ||
+      !p.live ||
+      !['validation', 'ambiguous', 'captcha'].includes(result.reason) ||
+      !safe(page, p)
+    )
+      return { reason: result.reason };
+    // Wait only for a new form after a manual step. Never replay a click or read a challenge.
+    const shape = () =>
+      page.evaluate(
+        (s) =>
+          JSON.stringify(
+            [...document.querySelectorAll<HTMLInputElement>(s)]
+              .filter((x) => x.getClientRects().length)
+              .map((x) => [x.name, x.id, x.type]),
+          ),
+        selector,
+      );
+    const before = await shape();
+    const done = p.live.action('manual');
+    const until = Date.now() + 60000;
+    p.guard?.('manual');
+    try {
+      while (Date.now() < until && !page.isClosed()) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (page.isClosed() || !safe(page, p)) break;
+        if ((await page.locator(challenge).count()) || (await shape()) === before) continue;
+        await stable(page);
+        if (
+          !safe(page, p) ||
+          (await page.locator(challenge).count()) ||
+          (await shape()) === before ||
+          !(await inspect(page)).length
+        )
+          continue;
+        p.guard?.('resume');
+        done();
+        p.live.step++;
+        const resumed = await fill(page, p);
+        return resumed.reason ? { reason: resumed.reason } : { filled: !!resumed.count, reason: 'review' };
+      }
+    } finally {
+      done();
+    }
+    return { reason: result.reason };
+  }
   if (!auto) return { filled: true, reason: 'review' };
   const reason = await decision(page, p.url, result.evidence, p.uuid);
   if (reason) return { reason };

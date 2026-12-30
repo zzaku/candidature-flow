@@ -71,3 +71,81 @@ fillButton.addEventListener('click', async () => {
     result.textContent = 'Impossible de remplir cette page. Essaie de recharger le site carrière.';
   }
 });
+
+// A manual bookmark using the tab metadata alone. No page script or network request.
+async function offerBasket() {
+  const field = (id) => document.getElementById(id);
+  const status = field('offerStatus');
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.url?.startsWith('https://')) {
+    field('offerLink').value = tab.url;
+    field('offerTitle').value = (tab.title || '').slice(0, 160);
+  }
+  const load = async () => (await chrome.storage.local.get(['bookmarks'])).bookmarks || [];
+  const count = (entries) => {
+    field('exportOffers').textContent = 'Exporter (' + entries.length + ')';
+    field('exportOffers').disabled = field('clearOffers').disabled = !entries.length;
+  };
+  count(await load());
+  field('collectOffer').onclick = async () => {
+    try {
+      const url = new URL(field('offerLink').value);
+      if (
+        url.protocol !== 'https:' ||
+        url.port ||
+        url.username ||
+        url.password ||
+        url.href.length > 2000 ||
+        !field('offerTitle').value.trim()
+      )
+        throw Error();
+      for (const k of [...url.searchParams.keys()]) {
+        if (/^(token|key|auth|access_token|code|signature|session|secret)$/i.test(k))
+          return void (status.textContent = 'Utilise un lien de partage public sans identifiant de session.');
+        if (/^(utm_|gclid$|fbclid$|trk$)/i.test(k)) url.searchParams.delete(k);
+      }
+      const entries = await load();
+      if (entries.some((x) => x.url === url.href))
+        return void (status.textContent = 'Offre déjà enregistrée.');
+      entries.push({
+        url: url.href,
+        company: field('offerCompany').value.trim() || url.hostname,
+        position: field('offerTitle').value.trim(),
+        city: field('offerCity').value.trim(),
+      });
+      await chrome.storage.local.set({ bookmarks: entries });
+      count(entries);
+      status.textContent = 'Offre enregistrée dans la sélection.';
+    } catch {
+      status.textContent = 'Vérifie le lien HTTPS, le poste et le stockage local.';
+    }
+  };
+  field('exportOffers').onclick = async () => {
+    const entries = await load();
+    const cell = (value) =>
+      '"' +
+      value
+        .replace(/[\r\n\t]/g, ' ')
+        .replace(/^\s*[=+@-]/, "'$&")
+        .replaceAll('"', '""') +
+      '"';
+    const csv = [
+      'entreprise;poste;ville;url',
+      ...entries.map((x) => [x.company, x.position, x.city, x.url].map(cell).join(';')),
+    ].join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'offres.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  field('clearOffers').onclick = async () => {
+    if (!confirm('Supprimer la sélection de l’extension ?')) return;
+    await chrome.storage.local.set({ bookmarks: [] });
+    count([]);
+    status.textContent = 'Sélection vidée.';
+  };
+}
+offerBasket().catch(() => {
+  document.getElementById('offerStatus').textContent = 'Sélection indisponible.';
+});

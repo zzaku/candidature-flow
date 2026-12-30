@@ -126,13 +126,13 @@ test(
     assert.equal(await parallel.inputValue(), '2');
     await parallel.selectOption('1');
     await parallel.selectOption('2');
-    let dialog;
+    const received = Promise.withResolvers();
     page.once('dialog', (d) => {
-      dialog = d.message();
+      received.resolve(d.message());
       return d.accept();
     });
     await page.getByText('Enchaîner les sites (2)').click();
-    assert.match(dialog, /2 à la fois/);
+    assert.match(await received.promise, /2 à la fois/);
     await board.getByText('2 en direct').waitFor();
     await page.waitForFunction(() => window.boards.at(-1)?.held.length === 2);
     await board.getByText('prérempli', { exact: true }).nth(1).waitFor();

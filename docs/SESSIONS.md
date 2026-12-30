@@ -1,6 +1,6 @@
 # Sessions locales
 
-Le serveur travaille tant qu’il reste actif. Fermer l’interface détache le suivi. L’extension reste manuelle. « Ouvrir le site » ouvre un lien. Le traitement assisté utilise Playwright dans un Chrome visible et isolé. Dans `AUTHORIZED_APPLICATION_URLS`, liste chaque URL exacte autorisée, annonce, étape /apply ou UUID et destination du formulaire comprises. Sans autorisation le dossier s’arrête. Le préremplissage peut transmettre des données avant le clic final. Quatre fenêtres restent disponibles. « Retrouver le formulaire » ramène une fenêtre encore ouverte au premier plan.
+Le serveur travaille tant qu’il reste actif. Fermer l’interface détache le suivi. L’extension reste manuelle. « Ouvrir le site » ouvre un lien. Le traitement assisté utilise Playwright dans un Chrome visible et isolé. Valide les liens proposés dans l’application pour 30 jours ou liste dans `AUTHORIZED_APPLICATION_URLS` chaque URL exacte autorisée, annonce, étape /apply ou UUID et destination du formulaire comprises. Sans autorisation le dossier s’arrête. Le préremplissage peut transmettre des données avant le clic final. Quatre fenêtres restent disponibles. « Retrouver le formulaire » ramène une fenêtre encore ouverte au premier plan.
 
 Dans Sessions, vérifie la copie du profil et des dossiers. La première synchronisation conserve les identifiants du navigateur. Les écritures suivantes vérifient la révision. Si deux copies divergent, exporte d’abord ta copie navigateur depuis les réglages. La restauration explicite remplace le profil et les dossiers de cet onglet. Le CV reste dans SQLite. Le navigateur conserve ses données.
 
@@ -15,6 +15,12 @@ Les tâches sont réservées deux minutes. Le serveur réexamine les baux échus
 5. Si quatre fenêtres restent ouvertes pour vérification, les dossiers suivants du lot attendent. Vérifie puis ferme une fenêtre pour libérer une place. La fermeture ne vaut jamais confirmation de dépôt.
 
 Les trois derniers parcours terminés restent disponibles jusqu’à deux minutes. **Revoir les gestes** restitue les 24 dernières actions au maximum. Le sélecteur **Lecture** change la vitesse de la démo et de la relecture. Le suivi peut lisser les gestes rapprochés. Le rythme du navigateur reste indépendant. Les mouvements manuels de la souris, l’extension et les envois par e-mail ne sont pas suivis par les flèches.
+
+**Agrandir** étend le schéma à la largeur du panneau. La durée restante utilise les derniers parcours observés et le nombre de fenêtres actives. Les temps de réponse humains et la mise en attente rendent cette estimation approximative. La pression sur le processeur et la mémoire peut réduire la concurrence. La sélection du candidat reste la limite supérieure.
+
+**Me prévenir si je dois intervenir** sollicite la permission du navigateur. Les notifications système, y compris sur macOS, sont génériques et demandent que l’application soit ouverte. Le panneau des incidents permet de revoir ou d’effacer les gestes sans texte de page ni données saisies. Il conserve en mémoire au maximum 20 incidents pendant une journée, dans la limite de la session serveur.
+
+**Reprendre la saisie après mon intervention** attend au maximum 60 secondes un changement de structure du formulaire sur une adresse toujours autorisée. Une fois la vérification manuelle terminée, si le nouveau formulaire est reconnaissable, le moteur reprend une fois la saisie des champs reconnus. Le clic final reste à ta charge. Les mots de passe, contrôles de sécurité et consentements restent manuels. Les étapes non reconnues, fenêtres secondaires et redirections hors périmètre peuvent nécessiter de terminer le parcours depuis le lien direct après avoir vérifié l’absence de dépôt.
 
 ## Mise à jour et retour sur Mac
 

@@ -1,5 +1,6 @@
 import { recruitmentEmail } from '../shared/contact.js';
-import { posting } from '../shared/posting.js';
+import { verifiedBPCE } from './bpce.js';
+import { posting, bpceId } from '../shared/posting.js';
 const cache = new Map<
   string,
   {
@@ -10,6 +11,10 @@ const cache = new Map<
 export async function lookup(link: string, fresh = false) {
   const ref = posting(link);
   if (!ref) return { email: '', apply: '', closed: false };
+  if (bpceId(link)) {
+    if (!verifiedBPCE(link)) throw Error('unverified');
+    return { email: '', apply: link, closed: false };
+  }
   const hit = cache.get(ref.api);
   if (!fresh && hit && hit.until > Date.now()) return hit.value;
   const value = (async () => {

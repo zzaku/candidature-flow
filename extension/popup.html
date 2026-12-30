@@ -9,6 +9,19 @@
 <body>
   <main>
     <header><span class="mark">CF</span><div><strong>CandidatureFlow</strong><small>ASSISTANT FORMULAIRE</small></div></header>
+    <details class="collect">
+      <summary>Garder une offre pour la recherche</summary>
+      <p>Sur Indeed, Welcome to the Jungle ou une autre page d’offre, vérifie le lien et le titre de l’onglet. La sélection reste sur cet appareil.</p>
+      <label>Adresse de l’offre<input id="offerLink" type="url" required /></label>
+      <label>Poste<input id="offerTitle" type="text" maxlength="160" /></label>
+      <label>Entreprise<input id="offerCompany" type="text" maxlength="160"/></label>
+      <label>Ville<input id="offerCity" type="text" maxlength="100"/></label>
+      <button id="collectOffer">Garder cette offre</button>
+      <button id="exportOffers" disabled>Exporter (0)</button>
+      <button id="clearOffers" disabled>Vider la sélection</button>
+      <p id="offerStatus" role="status"></p>
+      <small>Importe le CSV dans Recherche → Gérer les portails et importer des offres.</small>
+    </details>
     <p class="intro">Préremplis les champs courants du site carrière ouvert dans l’onglet actif.</p>
     <label class="upload-label" for="profileFile">Importer le profil JSON exporté depuis l’application</label>
     <input id="profileFile" type="file" accept="application/json,.json" />

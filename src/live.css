@@ -306,3 +306,12 @@
     animation: none;
   }
 }
+.live-card.enlarged {
+  grid-column: 1/-1;
+}
+.live-card.enlarged .live-map {
+  height: clamp(300px, 54vh, 680px);
+}
+.live-history {
+  margin-top: 16px;
+}

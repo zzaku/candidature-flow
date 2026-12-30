@@ -1,4 +1,9 @@
 import 'dotenv/config';
+import { installInbox } from './inbox.js';
+import { installVersions } from './versions.js';
+import { installProviders } from './providers.js';
+import { installAccess, permissions } from './access.js';
+import { bpceId } from '../shared/posting.js';
 import { installSchedule } from './schedule.js';
 import { installEmployers } from './employers.js';
 import { installRegistry, collectBoard } from './collect.js';
@@ -166,8 +171,7 @@ app.get('/api/config', (_req, res) => {
       '/opt/google/chrome/chrome',
       '/usr/bin/google-chrome',
     ].some((path) => existsSync(path)),
-    authorizedCount: (process.env.AUTHORIZED_APPLICATION_URLS || '').split(',').filter((s) => s.trim())
-      .length,
+    authorizedCount: permissions().length,
     smtpQuota: quota(),
     cooldown: Number(process.env.SPONTANEOUS_DAYS || 90),
     aiLimit: Number(process.env.AI_DAILY_LIMIT || 20),
@@ -241,6 +245,10 @@ app.post('/api/discover', async (req, res, next) => {
   }
 });
 
+installInbox(app);
+installAccess(app);
+installVersions(app);
+installProviders(app);
 installSchedule(app);
 installRegistry(app);
 installEmployers(app);
@@ -338,7 +346,7 @@ app.post('/api/generate-letter', async (req, res) => {
       'Fais ressortir les expériences les plus pertinentes pour le poste et relie-les aux missions de l’entreprise.',
       'Pour une candidature spontanée, explique brièvement le type de poste recherché et l’intérêt de rejoindre l’entreprise.',
       'Pour une offre, réponds précisément aux besoins présents dans la description.',
-      'Longueur cible : 250 à 330 mots. Pas de titre, pas de commentaire, uniquement la lettre complète.',
+      'Mentionne exactement le nom de l’entreprise et le poste indiqué. Longueur cible : 250 à 330 mots. Pas de titre, pas de commentaire, uniquement la lettre complète.',
     ].join(' ');
     const userPrompt = `PROFIL CANDIDAT\nNom : ${candidate.name}\nZone de mobilité : ${candidate.city}\nIntitulé : ${candidate.headline}\nProfil : ${candidate.summary}\nCompétences : ${candidate.skills.join(', ')}\nOutils : ${candidate.tools.join(', ')}\nExpériences :\n${candidate.experience}\n\nCIBLE\nEntreprise : ${target.company}\nPoste : ${target.position || 'Poste adapté au profil'}\nType : ${target.kind === 'spontaneous' ? 'Candidature spontanée' : 'Réponse à une offre'}\nDescription de l’offre / informations entreprise : ${target.description}\nInformations complémentaires fournies par le candidat : ${target.notes}\n\nRédige la lettre. Ne cite aucun élément de la description d’entreprise comme un fait si le texte ne le confirme pas.`;
 
@@ -369,8 +377,18 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
   if (info?.closed) fail('CLOSED');
   if (web) {
     const result = await openWeb(
-      { uuid: info?.uuid, url: m.url, profile: m.profile, letter, cv, cover: letterPdf, guard, live },
-      m.auto,
+      {
+        resume: m.resume,
+        uuid: info?.uuid,
+        url: m.url,
+        profile: m.profile,
+        letter,
+        cv,
+        cover: letterPdf,
+        guard,
+        live,
+      },
+      m.auto && !bpceId(m.url),
     );
     return {
       state: result.confirmed
@@ -398,18 +416,20 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
     to,
     subject,
     text: body,
-    attachments: [
-      {
-        filename: `CV_${candidateName.replace(/[^a-zA-Z0-9-_]/g, '_')}.pdf`,
-        content: cv,
-        contentType: 'application/pdf',
-      },
-      {
-        filename: `Lettre_motivation_${safeCompany}.pdf`,
-        content: letterPdf,
-        contentType: 'application/pdf',
-      },
-    ],
+    attachments: m.followup
+      ? []
+      : [
+          {
+            filename: `CV_${candidateName.replace(/[^a-zA-Z0-9-_]/g, '_')}.pdf`,
+            content: cv,
+            contentType: 'application/pdf',
+          },
+          {
+            filename: `Lettre_motivation_${safeCompany}.pdf`,
+            content: letterPdf,
+            contentType: 'application/pdf',
+          },
+        ],
   });
   if (!receipt.accepted?.some((address) => String(address).toLowerCase() === to.toLowerCase()))
     fail('NO_RECEIPT');

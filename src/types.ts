@@ -1,5 +1,6 @@
 export type ApplicationKind = 'offer' | 'spontaneous';
-export type ApplicationStatus = 'draft' | 'ready' | 'sent' | 'to_complete' | 'replied' | 'rejected';
+export type ApplicationStatus =
+  'draft' | 'ready' | 'sent' | 'to_complete' | 'replied' | 'interview' | 'rejected';
 
 export interface CandidateProfile {
   name: string;
@@ -13,6 +14,7 @@ export interface CandidateProfile {
   experience: string;
   givenName?: string;
   familyName?: string;
+  answers?: import('../shared/answers.js').Answers;
 }
 
 export interface Application {
@@ -32,6 +34,8 @@ export interface Application {
   emailOptOut?: boolean;
   manual?: boolean;
   reference?: string;
+  source?: string;
+  city?: string;
   deadline?: string;
   letterSource?: string;
   detectedEmail?: string;
