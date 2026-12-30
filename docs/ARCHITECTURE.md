@@ -22,6 +22,10 @@ POST /api/queue valide chaque élément, affecte des groupes de 50 et renvoie la
 
 GET /api/events?after= renvoie jusqu’à 200 transitions et les dossiers concernés. Le suivi React est détachable. Le diagnostic JSON contient les phases, codes, temps relatifs et identifiants de corrélation. Les documents et les textes des pages ne sont pas journalisés.
 
+Le schéma v5 ajoute campaigns.parallelism, de 1 à 3, avec la valeur 1 pour les campagnes existantes et pour les appels sans réglage. La réservation compte les propriétaires dans la même transaction que l’attribution des baux. Un lot web à la fois utilise plusieurs contextes Chrome indépendants. SMTP et les simulations partagent une place séparée, en série. Les fenêtres laissées au candidat réduisent la capacité disponible sur les quatre places Chrome. La file continue de vérifier les baux et les échéances pendant cette attente.
+
+GET /api/live diffuse des instantanés locaux par Server-Sent Events. Le navigateur mesure les contrôles au moment des actions. Le serveur valide les rectangles normalisés et transmet des catégories de champs connues, des étapes, les identifiants numériques et les états. Il exclut les libellés de page, les valeurs, les captures et les URL. Les noms d’entreprise viennent de la file existante. Les repères ne reçoivent ni clic ni focus. Les vues lentes se resynchronisent sur le dernier état. Les 24 dernières actions de chaque parcours et jusqu’à trois parcours terminés restent en mémoire, avec expiration après deux minutes pour les parcours terminés. Le redémarrage vide ces vues. L’historique SQLite reste indépendant.
+
 ## Navigateur et extension
 
 Le serveur Playwright ouvre un contexte neuf. Le parcours vérifie l’origine et la référence, l’autorisation des URL et la présence des pièces. Une confirmation automatique nécessite une nouvelle réponse POST réussie sur la référence autorisée et un signal visible du portail. L’extension MV3 conserve activeTab, scripting et storage. Elle partage extension/fields.js et reste manuelle. Aucune protection de site ni demande de consentement n’est contournée.

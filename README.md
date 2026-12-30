@@ -22,6 +22,14 @@ Sur le Mac déjà configuré, conserve la même adresse dans le navigateur. Les 
 3. Déplie **Enregistrer et planifier cette recherche**. Garde **Simulation**, enregistre puis ouvre **Sessions** et clique sur **Simuler maintenant**. Le serveur vérifie les pièces et rend les lettres sans créer de transport SMTP ni lancer un navigateur de candidature. Une recherche de portails publics consulte tout de même les sources sélectionnées.
 4. Consulte les motifs par dossier. Clique sur **Révoquer** pour désactiver la récurrence. Pour un essai ponctuel sur des courriels déjà prêts, sélectionne-les dans **Mes candidatures** puis utilise **Simuler les e-mails**.
 
+## Voir les formulaires en direct
+
+Ouvre **Sessions → Voir la démo** pour suivre deux curseurs sur des exemples fictifs. La démo fonctionne sans CV et ne crée aucune candidature.
+
+Pour un lot web, sélectionne plusieurs dossiers prêts dans **Mes candidatures**. Choisis de 1 à 3 **Sites en parallèle** puis **Enchaîner les sites**. Le réglage initial est 2. Vérifie les sites et les autorisations dans le récapitulatif avant de confirmer. Le préremplissage peut déjà transmettre tes données.
+
+**Sessions** montre la cible et les actions de chaque curseur sur un schéma sans les valeurs saisies. **Voir dans Chrome** ramène le formulaire au premier plan. **Revoir les gestes** rejoue uniquement l’affichage. Le [guide des sessions](docs/SESSIONS.md) décrit les limites et la reprise.
+
 ## Recherche et préparation
 
 Les [sources et conditions d’accès](docs/SOURCES.md) sont documentées séparément. Le registre initial contient dix employeurs. Les critères avancés combinent contrats, villes et exclusions. Le rayon utilise des coordonnées fournies. Le classement local accepte le texte du profil et les huit premières pages lisibles du CV. La sélection porte sur un instantané de 24 h. Vérifie les références similaires et retire les doublons avant de préparer les dossiers.
