@@ -15,3 +15,8 @@ button { width: 100%; border: 0; border-radius: 8px; padding: 11px; margin-top: 
 button:hover { background: #3155e7; }
 .warning { color: #9a7a4d; background: #fff7eb; border-radius: 7px; padding: 9px; line-height: 1.5; font-size: 9px; margin: 11px 0 0; }
 #result { color: #4d956f; font-size: 10px; margin-top: 8px; }
+.collect {margin:14px 0;padding:12px;border:1px solid #dfe5f5;border-radius:10px;background:white}
+.collect summary {font-weight:bold;cursor:pointer;color:#2746a4}
+.collect input {display:block;width:100%;margin-top:5px;border:1px solid #d9e2f5;border-radius:6px;padding:7px}
+.collect button:disabled {opacity:.55;cursor:default}
+#clearOffers {color:#364e95;background:#ecf0ff}

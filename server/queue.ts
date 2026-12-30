@@ -2,11 +2,12 @@ import { z } from 'zod';
 import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
 import { db, documentVersion, hash, transaction, workspace, sync } from './store.js';
-import { posting } from '../shared/posting.js';
+import { verifiedBPCE } from './bpce.js';
+import { posting, bpceId } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
 import { readBackup, profile as candidate } from '../src/lib/backup.js';
-import { heldWindows, installLive, track, type Tracker } from './live.js';
+import { capacity, heldWindows, installLive, track, type Tracker } from './live.js';
 import { windowLimit } from '../shared/live.js';
 
 const day = 86400000;
@@ -34,7 +35,9 @@ const message = z.object({
   company: line,
   kind: z.enum(['offer', 'spontaneous']).optional(),
   url: z.string().max(2000).default(''),
+  resume: z.boolean().default(false),
   auto: z.boolean().default(false),
+  followup: z.number().int().positive().optional(),
   validated: z.boolean().default(false),
   channel: z.enum(['smtp', 'web']).optional(),
   deadline: z.number().optional(),
@@ -118,6 +121,30 @@ function eligible(
   mode: string,
   profile: CandidateProfile,
 ) {
+  if (m.followup) {
+    const original = task(m.followup);
+    if (
+      mode !== 'smtp' ||
+      !original ||
+      original.application !== m.id ||
+      original.mode !== 'smtp' ||
+      original.state !== 'accepté SMTP' ||
+      !original.payload
+    )
+      return 'unverified';
+    const old: Message = JSON.parse(original.payload);
+    if (
+      old.followup ||
+      old.to !== m.to ||
+      old.url !== m.url ||
+      old.company !== m.company ||
+      old.letter !== m.letter ||
+      old.kind !== m.kind ||
+      old.candidateName !== m.candidateName ||
+      old.profile.email !== profile?.email
+    )
+      return 'approval_changed';
+  }
   if (mode === 'simulation' && m.channel === 'web') return '';
   if (mode !== 'web' && (!validEmail(m.to) || !m.body.trim())) return 'recipient';
   if (mode === 'simulation') return '';
@@ -127,8 +154,7 @@ function eligible(
     profile.name.trim() !== m.candidateName ||
     !validEmail(profile.email) ||
     !a ||
-    a.status !== 'ready' ||
-    a.sentAt ||
+    (m.followup ? a.status !== 'sent' || !a.sentAt : a.status !== 'ready' || !!a.sentAt) ||
     a.company.trim() !== m.company ||
     a.kind !== m.kind ||
     a.letter.trim() !== m.letter ||
@@ -141,9 +167,13 @@ function eligible(
     (a.position && !fold(m.letter).includes(fold(a.position)))
   )
     return 'letter_review';
-  if (a.manual) return 'unverified';
+  if (bpceId(m.url)) {
+    const ad = verifiedBPCE(m.url, a.reference);
+    if (mode !== 'web' || m.auto || !ad || ad.company !== a.company || ad.position !== a.position)
+      return 'unverified';
+  } else if (a.manual) return 'unverified';
   if (a.deadline && Date.parse(a.deadline) <= Date.now()) return 'expired';
-  if (mode === 'web') return posting(m.url) ? '' : 'unknown_site';
+  if (mode === 'web') return m.kind === 'offer' && posting(m.url) ? '' : 'unknown_site';
   if (
     blocked(a) ||
     m.to !== a.email.trim() ||
@@ -187,12 +217,24 @@ export function enqueue(batch: Batch) {
       const a = m ? applications.get(m.id) : undefined;
       const mode = b.mode === 'mixed' ? m?.channel || 'web' : b.mode;
       const ref = m && m.kind !== 'spontaneous' && posting(m.url)?.api;
-      const identity = m ? ref || 'employer:' + fold(m.company) : '';
+      const identity = m?.followup ? 'followup:' + m.followup : m ? ref || 'employer:' + fold(m.company) : '';
       let reason = m ? eligible(m, a, mode, profile) : 'invalid';
+      if (!reason && m?.followup) {
+        if (b.start < now || b.start > now + 90 * day) reason = 'expired';
+        if (
+          db
+            .prepare(
+              "select 1 from tasks where identity=? and state not in ('exclu','doublon','expiré','annulé','erreur avant transmission')",
+            )
+            .get(identity)
+        )
+          reason = 'duplicate';
+      }
       const legacy = m ? hash([m.to, m.company, m.subject].join('|').toLowerCase()) : '';
       if (
         !reason &&
         m &&
+        !m.followup &&
         db
           .prepare(
             `select 1 from tasks where (identity=? or application=? or (campaign='v1' and identity=?)) and
@@ -328,7 +370,7 @@ export function control(id: string, action: string) {
     }
   });
 }
-function reserve() {
+function reserve(cap: number) {
   return transaction(() => {
     const now = Date.now();
     for (const r of db.prepare('select id from tasks where lease<=?').all(now)) {
@@ -350,7 +392,7 @@ function reserve() {
     const running = db.prepare('select mode,campaign from tasks where owner is not null').all();
     const web = running.filter((t) => t.mode === 'web');
     const batch = web[0]?.campaign ?? null;
-    const windows = web.length + heldWindows() < windowLimit;
+    const windows = web.length < cap && web.length + heldWindows() < windowLimit;
     const found = db
       .prepare(
         `select t.id from tasks t join campaigns c on c.id=t.campaign
@@ -381,9 +423,10 @@ export function worker(
     web: boolean,
     live?: Tracker,
   ) => Promise<Outcome>,
+  available: () => number = () => 3,
 ) {
   return () => {
-    const row = reserve();
+    const row = reserve(available());
     if (row) return execute(row);
   };
   async function execute(row: Row) {
@@ -497,7 +540,7 @@ export function worker(
   }
 }
 const fields =
-  't.id,t.application,t.campaign,t.mode,t.due,t.state,t.reason,t.phase,t.attempts,t.updated,t.company,t.exposed,c.state as status';
+  "t.id,t.application,t.campaign,t.mode,t.due,t.state,t.reason,t.phase,t.attempts,t.updated,t.company,t.exposed,case when t.identity like 'followup:%' then 1 else 0 end as followup,c.state as status";
 export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0]) {
   installLive(app);
   app.get('/api/workspace', (_, res) => res.json(workspace()));
@@ -512,6 +555,7 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
       const revision = sync(
         { ...value, applications: value.applications, preferences: req.body.preferences },
         req.body.base,
+        req.body.archive ? readBackup(JSON.stringify({ ...req.body.archive, version: 1 })) : undefined,
       );
       res.json({ revision, count: value.applications.length });
     } catch {
@@ -600,7 +644,7 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
       });
     }
   });
-  const tick = worker(dispatch);
+  const tick = worker(dispatch, capacity);
   const unavailable = () => console.error('Worker indisponible');
   setInterval(() => {
     try {

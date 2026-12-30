@@ -1,5 +1,7 @@
 export const accents = ['#3656d9', '#08776d', '#a34321'];
+import { answerNames } from './answers.js';
 export const fields = {
+  ...answerNames,
   first: 'Prénom',
   last: 'Nom',
   name: 'Nom complet',
@@ -12,6 +14,7 @@ export const fields = {
 };
 export type Field = keyof typeof fields;
 export const actions = {
+  manual: 'À toi dans Chrome · passe à l’étape suivante',
   open: 'Ouverture du site',
   start: 'Postuler',
   fill: 'Saisie',
@@ -44,5 +47,5 @@ export type Run = {
   frames: Frame[];
   result?: { state: string; reason: string; at: number };
 };
-export type Board = { runs: Run[]; held: number[] };
+export type Board = { runs: Run[]; held: number[]; capacity?: number };
 export const windowLimit = 4;

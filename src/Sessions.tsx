@@ -1,8 +1,10 @@
+import { Reconcile } from './Reconcile';
 import { LiveBoard } from './LiveBoard';
 import { Automation } from './Automation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Application, CandidateProfile, AppConfig } from './types';
-type Job = {
+export type Job = {
+  followup?: number;
   id: number;
   application: string;
   campaign: string;
@@ -72,6 +74,33 @@ export function useSessions(profile: CandidateProfile, applications: Application
     [quota, setQuota] = useState<Quota>(),
     [issue, setIssue] = useState(''),
     [offline, setOffline] = useState(false);
+  const previous = useRef(new Map<number, string>());
+  const [alerts, toggle] = useState(
+    () =>
+      localStorage.getItem('flow.alerts') === 'on' &&
+      'Notification' in window &&
+      Notification.permission === 'granted',
+  );
+  useEffect(() => {
+    const seen = previous.current;
+    const needs = queue.some((j) =>
+      ['intervention', 'prérempli', 'incertain'].includes(j.state) ||
+      (j.phase === 'manual' && j.state === 'prêt')
+        ? seen.get(j.id) !== j.state + j.phase
+        : false,
+    );
+    if (alerts && needs && seen.size && Notification.permission === 'granted') {
+      try {
+        new Notification('CandidatureFlow', {
+          body: 'Une intervention est nécessaire. Consulte les sessions.',
+          tag: 'flow-manual',
+        });
+      } catch {
+        /* Unavailable on some mobile browsers. */
+      }
+    }
+    previous.current = new Map(queue.map((j) => [j.id, j.state + j.phase]));
+  }, [queue, alerts]);
   const revision = useRef(localStorage.getItem('flow.revision') || undefined),
     chain = useRef(Promise.resolve(''));
   const wake = useRef<() => void>(() => {});
@@ -149,6 +178,14 @@ export function useSessions(profile: CandidateProfile, applications: Application
     issue: offline ? 'Serveur indisponible. Dernier état connu.' : issue,
     save,
     refreshSoon,
+    alerts,
+    async toggleNotifications() {
+      if (!('Notification' in window)) throw Error('Notifications indisponibles dans ce navigateur.');
+      if (!alerts && (await Notification.requestPermission()) !== 'granted')
+        throw Error('Autorise les notifications dans le navigateur et dans les réglages système.');
+      localStorage.setItem('flow.alerts', alerts ? 'off' : 'on');
+      toggle(!alerts);
+    },
   };
 }
 export function Sessions({
@@ -182,9 +219,19 @@ export function Sessions({
   const when = (n: number) => new Date(n).toLocaleString('fr-FR');
   return (
     <section className="panel discovery sessions">
-      <h2>Sessions</h2>
+      <div className="upgrade-row">
+        <h2>Sessions</h2>
+        <button
+          className="button button-outline"
+          aria-pressed={session.alerts}
+          onClick={() => session.toggleNotifications().catch((e) => notify(e.message))}
+        >
+          {session.alerts ? 'Désactiver les notifications' : 'Me prévenir si je dois intervenir'}
+        </button>
+      </div>
       <LiveBoard jobs={queue} reasons={reasons} command={run} refreshSoon={session.refreshSoon} />
       {issue && <p role="alert">{issue}</p>}
+      <Reconcile restore={restore} />
       <p role="status">{message}</p>
       <Automation />
       <p>
@@ -315,6 +362,7 @@ export function Sessions({
             </div>
           )}
           <strong>
+            {j.followup ? 'Relance · ' : ''}
             {j.company || 'Ancien dossier'} · {j.mode} · {j.state}
           </strong>
           <p>

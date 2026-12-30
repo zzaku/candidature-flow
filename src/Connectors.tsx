@@ -43,14 +43,25 @@ export function Connectors({ imported }: { imported: () => void }) {
     }
   }
   return (
-    <details className="panel discovery">
+    <details className="panel discovery" id="imports">
       <summary>Gérer les portails et importer des offres</summary>
       <p>
         Les trois portails proposent la recherche et l’ouverture. Playwright peut préremplir et soumettre les
-        formulaires compatibles après autorisation. Les données publiques et imports se consultent
+        formulaires compatibles après autorisation. Les liens officiels BPCE vérifiés proposent la saisie
+        assistée avec validation finale manuelle. Les autres données publiques et imports se consultent
         manuellement.
       </p>
-      <p>France Travail · accès réservé aux organisations habilitées. Recherche d’offres désactivée.</p>
+      <p>
+        France Travail · accès API sur habilitation. Les alertes Indeed, Welcome to the Jungle et autres liens
+        peuvent être importés ci-dessous.
+      </p>
+      <button
+        className="button button-soft"
+        onClick={() => update(rows.filter((r) => !r.enabled).map((r) => ({ ...r, enabled: true })))}
+        disabled={!rows.some((r) => !r.enabled)}
+      >
+        Activer les {rows.filter((r) => !r.enabled).length} portails supplémentaires
+      </button>
       <div className="session-actions">
         <label>
           CSV ou alerte EML (5 Mio)
@@ -151,6 +162,42 @@ export function Prospects() {
         </button>
       </div>
       <p role="status">{message}</p>
+    </details>
+  );
+}
+export function Journey({ from, to }: { from: string; to: string }) {
+  const [result, set] = useState('');
+  const route =
+    'https://www.google.com/maps/dir/?api=1&travelmode=transit&origin=' +
+    encodeURIComponent(from) +
+    '&destination=' +
+    encodeURIComponent(to);
+  return (
+    <details>
+      <summary>Temps de trajet en transports</summary>
+      <p>
+        {from} → {to} · Départ maintenant
+      </p>
+      <button
+        className="button button-soft"
+        onClick={async () => {
+          if (!confirm('Partager les deux lieux avec Île-de-France Mobilités pour calculer le trajet ?'))
+            return;
+          set('Calcul…');
+          try {
+            const r = await post('/api/transit', { from, to });
+            set(r.from + ' → ' + r.to + ' · ' + r.minutes + ' min · ' + r.transfers + ' correspondance(s)');
+          } catch (e) {
+            set((e as Error).message);
+          }
+        }}
+      >
+        Calculer avec Île-de-France Mobilités
+      </button>{' '}
+      <a href={route} target="_blank" rel="noreferrer">
+        Ouvrir dans Google Maps ↗
+      </a>
+      <p role="status">{result}</p>
     </details>
   );
 }

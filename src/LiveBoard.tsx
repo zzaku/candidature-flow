@@ -160,6 +160,7 @@ function Card({
   reason?: string;
   speed: number;
 }) {
+  const [large, zoom] = useState(false);
   const frames = run.frames;
   const last = frames.at(-1)?.seq ?? 0;
   const first = frames[0]?.seq ?? 0;
@@ -187,13 +188,16 @@ function Card({
   const recent = frames.filter((f) => f.seq <= (frame?.seq || 0)).slice(-3);
   return (
     <section
-      className="live-card"
+      className={'live-card' + (large ? ' enlarged' : '')}
       style={{ '--accent': accents[run.slot] } as CSSProperties}
       aria-label={name}
     >
       <div className="live-card-title">
         <span className="live-number">{run.slot + 1}</span>
         <strong>{name}</strong>
+        <button type="button" aria-pressed={large} onClick={() => zoom(!large)}>
+          {large ? 'Réduire' : 'Agrandir'}
+        </button>
         <span>{replay ? 'Relecture' : frame ? 'Étape ' + frame.step : 'Préparation'}</span>
       </div>
       {frame ? (
@@ -214,7 +218,7 @@ function Card({
               : 'Vérification des pièces'}
         </strong>
         {done && !ok && reason && <span>{reason}</span>}
-        {frame && !frame.layout?.target && frame.action !== 'open' && (
+        {frame && !frame.layout?.target && frame.action !== 'open' && frame.action !== 'manual' && (
           <span>Cible non visible sur le formulaire</span>
         )}
         <ol aria-label="Derniers gestes">
@@ -269,6 +273,22 @@ export function LiveBoard({ jobs, reasons, command, refreshSoon }: Props) {
   ).length;
   const batch = jobs.find((j) => active.some((r) => r.id === j.id));
   const held = board.held;
+  const samples = recent.filter((r) => r.frames.length > 1).map((r) => r.result!.at - r.started);
+  const duration = samples.length ? samples.reduce((n, x) => n + x, 0) / samples.length : 0;
+  const eta = duration * Math.ceil((waiting + active.length) / Math.max(1, active.length));
+  const [errors, history] = useState<Run[]>([]);
+  useEffect(() => {
+    let stale = false;
+    fetch('/api/live/errors')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!stale) history(data);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [transitions]);
   useEffect(() => {
     if (active.length) setPreview(false);
     if (!demo || paused) return;
@@ -295,6 +315,14 @@ export function LiveBoard({ jobs, reasons, command, refreshSoon }: Props) {
                       : 'En veille'}
             </span>
           </div>
+          {!demo && (
+            <p>
+              Capacité actuelle · {board.capacity || 3} sites au maximum
+              {eta > 0 &&
+                active.length > 0 &&
+                ' · environ ' + Math.max(1, Math.ceil(eta / 60000)) + ' min restantes hors interventions'}
+            </p>
+          )}
           <p>
             {demo
               ? 'Deux dossiers fictifs. Aucun site contacté.'
@@ -374,6 +402,35 @@ export function LiveBoard({ jobs, reasons, command, refreshSoon }: Props) {
             />
           ))}
         </div>
+      )}
+      {!!errors.length && (
+        <details className="live-history">
+          <summary>Revoir les incidents anonymisés ({errors.length})</summary>
+          <p>
+            Les 20 derniers incidents restent disponibles en mémoire pendant 24 h au maximum, jusqu’au
+            redémarrage du serveur.
+          </p>
+          <button
+            onClick={async () => {
+              if ((await fetch('/api/live/errors', { method: 'DELETE' })).ok) history([]);
+            }}
+          >
+            Effacer l’historique visuel
+          </button>
+          <div className="live-grid">
+            {errors.map((r, i) => (
+              <Card
+                key={r.id}
+                run={r}
+                name={'Incident ' + (errors.length - i)}
+                speed={speed}
+                canFocus={false}
+                focus={() => {}}
+                reason={reasons[r.result!.reason]}
+              />
+            ))}
+          </div>
+        </details>
       )}
       {!visible.length && (
         <p>

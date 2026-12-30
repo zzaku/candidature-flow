@@ -1,3 +1,4 @@
+import { relevantProfile } from '../../shared/review.js';
 import type { Application, CandidateProfile } from '../types.js';
 
 function clean(value: string): string {
@@ -44,11 +45,24 @@ function pickRelevantTopics(description: string): string[] {
 
 export function createLocalLetter(profile: CandidateProfile, application: Application): string {
   const topics = pickRelevantTopics(application.description);
+  profile = relevantProfile(profile, application);
+  const experiences =
+    profile.experience
+      ?.split(/\n/)
+      .map((x) => x.trim())
+      .filter((x) => x.length > 35 && x.length < 280) ?? [];
+  const relevant = experiences.find(
+    (x) =>
+      normalize(x)
+        .split(/\s+/)
+        .filter((w) => w.length > 5 && normalize(application.description).includes(w)).length >= 2,
+  );
   return [
     'Madame, Monsieur,',
     `Je vous propose ma candidature pour ${clean(application.position) || 'un poste adapté à mon profil'} au sein de ${clean(application.company)}.`,
     topics.length ? 'Je m’intéresse particulièrement aux missions concernant ' + topics.join(', ') + '.' : '',
     profile.summary,
+    relevant || '',
     profile.skills.length ? 'Mes compétences incluent ' + profile.skills.slice(0, 4).join(', ') + '.' : '',
     'Je me tiens à votre disposition pour échanger sur vos besoins et mon parcours.',
     'Cordialement,',

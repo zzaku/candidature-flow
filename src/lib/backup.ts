@@ -12,6 +12,16 @@ export const profile = z.object({
   experience: text,
   givenName: text.optional(),
   familyName: text.optional(),
+  answers: z
+    .object({
+      postal: text.optional(),
+      address: text.optional(),
+      linkedin: text.optional(),
+      portfolio: text.optional(),
+      github: text.optional(),
+      availability: text.optional(),
+    })
+    .optional(),
 });
 export const application = z.object({
   id: z.string().uuid(),
@@ -24,11 +34,13 @@ export const application = z.object({
   description: text,
   contactName: text,
   notes: text,
-  status: z.enum(['draft', 'ready', 'sent', 'replied', 'rejected', 'to_complete']),
+  status: z.enum(['draft', 'ready', 'sent', 'replied', 'interview', 'rejected', 'to_complete']),
   letter: text,
   emailSubject: text,
   manual: z.boolean().optional(),
   reference: text.optional(),
+  source: text.optional(),
+  city: text.optional(),
   deadline: text.optional(),
   letterSource: text.optional(),
   emailOptOut: z.boolean().optional(),

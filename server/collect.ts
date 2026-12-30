@@ -6,7 +6,7 @@ import { db, hash, transaction } from './store.js';
 import { sources, search } from './jobs.js';
 import { publicFeed, localFile, datasets, type PublicSource } from './public.js';
 
-export const provider = z.enum(['smart', 'lever', 'greenhouse', 'region', 'bpce', 'csp', 'local']);
+export const provider = z.enum(['smart', 'lever', 'greenhouse', 'region', 'bpce', 'csp', 'local', 'france']);
 export type Source = z.infer<typeof provider>;
 export type Board = { source: Source; board: string };
 export type Offer = {
@@ -100,6 +100,7 @@ async function collect(key: string, { source, board }: Board, custom: boolean, r
     now = Date.now();
   if (
     source === 'local' ||
+    source === 'france' ||
     Number(last?.retry) > now ||
     (!refresh && last?.state === 'complet' && Number(last.updated) > now - 300000)
   )
@@ -227,12 +228,14 @@ export async function collectBoard(b: Board, custom = false, refresh = false) {
 export function boards(sources: Source[], custom = '') {
   const list = registry();
   return sources.flatMap<Board>((source) =>
-    source in datasets || source === 'local'
-      ? [{ source, board: source }]
-      : custom
-        ? [{ source, board: custom }]
-        : list
-            .filter((b) => b.enabled && b.source === source)
-            .map((b) => ({ source, board: String(b.board) })),
+    source === 'france'
+      ? [{ source, board: 'api' }]
+      : source in datasets || source === 'local'
+        ? [{ source, board: source }]
+        : custom
+          ? [{ source, board: custom }]
+          : list
+              .filter((b) => b.enabled && b.source === source)
+              .map((b) => ({ source, board: String(b.board) })),
   );
 }

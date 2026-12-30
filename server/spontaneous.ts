@@ -5,8 +5,36 @@ import { recruitmentEmail, validEmail, refused } from '../shared/contact.js';
 import { matchesCity, matchesZone } from '../shared/geo.js';
 import { z } from 'zod';
 
-// Employer pages reviewed on 2026-12-29. Restrictions are specific to each address.
+// Employer recruitment pages are linked with each entry. Restrictions are specific to each address.
 const directory = [
+  [
+    'Ville de Louveciennes',
+    'Louveciennes',
+    'recrutement@mairie-louveciennes.fr',
+    'https://www.louveciennes.fr/Candidature-spontan%C3%A9e/747/',
+    'Services municipaux. Joindre CV et lettre de motivation.',
+  ],
+  [
+    'Ville de Deuil-la-Barre',
+    'Deuil-la-Barre',
+    'recrutement@deuillabarre.fr',
+    'https://www.mairie-deuillabarre.fr/viecitoyenne/la-mairie-recrute_/je-depose-ma-candidature-formulaire/',
+    'Services municipaux. CV et lettre de motivation.',
+  ],
+  [
+    'Ville de Méry-sur-Oise',
+    'Méry-sur-Oise',
+    'recrutement@merysuroise.fr',
+    'https://www.merysuroise.fr/emploi/candidature-spontanee-pas-de-recrutement-en-alternance-prevus',
+    'Services municipaux et stages. Pas de recrutement en alternance annoncé. CV et lettre.',
+  ],
+  [
+    'Hôpital privé d’Antony',
+    'Antony',
+    'hpa.recrutement@ramsaysante.fr',
+    'https://hopital-prive-antony.ramsaysante.fr/votre-carri%C3%A8re',
+    'Établissement hospitalier. Consulter les métiers de l’hôpital avant de postuler.',
+  ],
   [
     'Hôpital Avicenne – AP-HP',
     'Bobigny',

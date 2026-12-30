@@ -16,12 +16,16 @@ La recette utilise Node 24, Chrome, SQLite temporaire, une horloge contrôlée e
 
 La recette vérifie deux parcours Chrome interceptés au même moment, le changement d’étape, les positions des champs, le masquage des valeurs, la reconnexion et la relecture sans nouvelle tentative. La démo est contrôlée sur ordinateur et à 375 pixels. Les tests de la file couvrent trois réservations simultanées, le blocage à quatre fenêtres, la reprise, la pause, le changement de CV en cours de lot et la conservation des campagnes v4 après migration.
 
+## Recherche et suivi
+
+La recette Chrome vérifie sept lettres BPCE prêtes, les autorisations exactes, l’annulation sans lancement et la révocation. Elle vérifie aussi la sélection sur deux pages à 375 pixels, le compteur après ajout, le zoom, le panier CSV de l’extension et la reprise de saisie après une étape manuelle. Les tests de suivi utilisent des messages fictifs et une horloge contrôlée pour vérifier le blocage des relances après réponse. Le contrôle de format des liens BPCE ne constitue pas un essai du formulaire de chaque employeur.
+
 ## Points à surveiller
 
 - Le schéma montre 24 contrôles visibles au maximum, plus la cible. Les contrôles personnalisés, les défilements internes et les changements de mise en page peuvent décaler le repère. La relecture montre les opérations du moteur. Elle ne constitue pas une preuve de dépôt.
 - Le temps gagné dépend du portail et des ressources du Mac. Aucun gain chiffré sur des sites réels n’a été mesuré.
 
 - Le contrôle sur pages interceptées ne mesure pas les sites réels. Aucun dépôt, envoi SMTP, appel Claude ou essai de soumission sur un site de démonstration externe n’a été réalisé pendant cette recette. Le 403 SmartRecruiters historique reste à diagnostiquer sur un environnement autorisé.
-- La Bonne Boîte requiert une vérification authentifiée du contrat. France Travail Recherche d’offres reste désactivée. Les exports publics sans lien direct demandent une vérification manuelle de la référence. Les portails fermés restent limités aux flux et alertes autorisés.
+- La Bonne Boîte requiert une vérification authentifiée du contrat. France Travail Recherche d’offres et PRIM sont facultatifs et testés sur réponses fictives. Les accès aux boîtes Gmail et Outlook ne sont pas testés sur compte réel. Les exports publics sans lien direct demandent une vérification manuelle de la référence. Les portails fermés restent limités aux flux et alertes autorisés.
 - Les indications de disponibilité, les libellés, les sélecteurs et les confirmations peuvent évoluer. Les interfaces qui n’exposent pas de preuve exploitable restent à vérifier. Les confirmations asynchrones et formulaires complexes demandent des tests employeur dédiés.
 - Les rapprochements de métier sont locaux et partiels. L’exactitude des faits d’une lettre générée exige une relecture. Le dossier privé et ses sauvegardes doivent rester protégés. Le LaunchAgent est facultatif. Seul son fichier de configuration a été validé pendant la recette.

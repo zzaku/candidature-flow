@@ -1,5 +1,6 @@
 import { matchesZone, matchesCity } from '../shared/geo.js';
-import { posting } from '../shared/posting.js';
+import { identity } from '../shared/identity.js';
+import { franceTravail } from './providers.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { boards, provider, collectBoard, type Offer } from './collect.js';
@@ -14,7 +15,7 @@ const weights = z.object({
   fresh: z.number().min(0).max(100),
 });
 export const preferences = z.object({
-  sources: z.array(provider).min(1).max(7),
+  sources: z.array(provider).min(1).max(8),
   zone: z.enum(['', 'idf', '75', '77', '78', '91', '92', '93', '94', '95']).default(''),
   city: z.string().max(150),
   contract,
@@ -118,7 +119,7 @@ export function rank(rows: Offer[], f: Options, roles: string[] = [], excluded: 
   for (const j of rows) {
     const group = fold([j.company, j.position, j.city].join('|'));
     const key =
-      posting(j.offerUrl)?.api ||
+      (j.offerUrl ? identity(j.offerUrl) : '') ||
       (j.reference ? [j.source, j.board, j.sourceId || j.reference].join('|') : j.offerUrl || group);
     const locations = [...new Set([j.city, ...(j.locations || [])].filter(Boolean))];
     const normalized = contractName(j);
@@ -186,6 +187,13 @@ export function rank(rows: Offer[], f: Options, roles: string[] = [], excluded: 
       gaps,
       points,
       score: Object.values(points).reduce((a, b) => a + b, 0),
+      compatibility: Math.round(
+        (100 * Object.values(points).reduce((a, b) => a + b, 0)) /
+          Math.max(
+            1,
+            Object.values(weights).reduce((a, b) => a + b, 0),
+          ),
+      ),
       local,
       matches: [...new Set([...matches, ...skills])].slice(0, 5),
     });
@@ -195,6 +203,15 @@ export function rank(rows: Offer[], f: Options, roles: string[] = [], excluded: 
     .sort((a, b) => b.score - a.score || a.group.localeCompare(b.group) || a.key.localeCompare(b.key));
 }
 export type Ranked = ReturnType<typeof rank>[number];
+function historical(jobs: Ranked[]) {
+  const known = new Set(
+    db
+      .prepare('select ref from offers union select ref from dossiers where ref is not null')
+      .all()
+      .map((row) => identity(String(row.ref))),
+  );
+  return jobs.filter((j) => known.has(identity(j.offerUrl))).map((j) => j.key);
+}
 export function snapshot(id: string) {
   const row = db
     .prepare('select data from snapshots where id=? and created>?')
@@ -214,10 +231,17 @@ export function snapshot(id: string) {
 export async function discover(f: Options) {
   if (f.snapshot) {
     const result = snapshot(f.snapshot);
-    return { ...result, snapshot: f.snapshot, jobs: result.jobs.slice((f.page - 1) * 10, f.page * 10) };
+    return {
+      ...result,
+      known: historical(result.jobs),
+      snapshot: f.snapshot,
+      jobs: result.jobs.slice((f.page - 1) * 10, f.page * 10),
+    };
   }
   const list = boards(f.sources, f.custom);
-  const requests = Promise.all(list.map((b) => collectBoard(b, !!f.custom, f.refresh)));
+  const requests = Promise.all(
+    list.map((b) => (b.source === 'france' ? franceTravail(f) : collectBoard(b, !!f.custom, f.refresh))),
+  );
   let roles: string[] = [];
   if (f.ai && f.profile.trim()) {
     try {
@@ -251,6 +275,7 @@ export async function discover(f: Options) {
     after: jobs.filter((j) => j.source === list[i].source && j.board === list[i].board).length,
   }));
   const result = {
+    known: historical(jobs),
     jobs,
     total: jobs.length,
     roles,

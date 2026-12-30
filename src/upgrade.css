@@ -1,0 +1,169 @@
+.upgrade,
+.review {
+  margin-bottom: 18px;
+  font-size: 14px;
+  min-width: 0;
+}
+dialog.review {
+  width: min(720px, 94vw);
+  max-height: 90dvh;
+  margin: auto;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 12px 64px #16224c30;
+}
+dialog.review::backdrop {
+  background: #0d183d70;
+}
+.upgrade-row,
+.review label:has(input[type='checkbox']),
+.upgrade label:has(input[type='checkbox']) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.upgrade-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.upgrade-row h2,
+.upgrade-row h3 {
+  margin: 0;
+}
+.review .review-list {
+  max-height: 40dvh;
+  overflow: auto;
+  margin-block: 16px;
+  border-block: 1px solid #dfe5f5;
+}
+.review .review-list article {
+  padding: 12px 0;
+}
+.review .review-list small,
+.upgrade small {
+  font-size: 13px;
+  color: #425476;
+}
+.review input[type='checkbox'],
+.upgrade input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: var(--blue);
+}
+.review label,
+.upgrade label {
+  font-size: 14px;
+}
+.review .session-actions {
+  margin: 12px 0;
+}
+.upgrade .button,
+.review .button {
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  max-width: 100%;
+}
+.upgrade [role='alert'],
+.review [role='alert'] {
+  color: #963800;
+}
+.upgrade .upgrade-list {
+  max-height: 320px;
+  overflow: auto;
+}
+.upgrade small {
+  display: block;
+}
+.upgrade a {
+  overflow-wrap: anywhere;
+}
+.bulk-toolbar {
+  flex-wrap: wrap;
+}
+.bulk-toolbar .bulk-actions {
+  min-width: 0;
+}
+.bulk-toolbar .bulk-actions .button {
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  font-size: 12px;
+}
+.upgrade .panel {
+  box-shadow: none;
+}
+.external-search {
+  margin-block: 16px;
+  padding: 16px;
+  background: #f4f7ff;
+  border: 1px solid #dfe6fe;
+  border-radius: 12px;
+}
+.external-search a {
+  color: #2746a4;
+  font-weight: 650;
+  font-size: 14px;
+}
+.external-search small {
+  display: block;
+  margin-bottom: 8px;
+  color: #425476;
+}
+.response-table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.response-table td,
+.response-table th {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e8ecf5;
+}
+.upgrade .upgrade-list article {
+  margin: 8px 0;
+  padding: 12px 0;
+  border-bottom: 1px solid #e8ecf5;
+}
+.bulk-actions > label:not(.web-parallel) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  color: #233975;
+}
+.bulk-actions > label input[type='checkbox'] {
+  flex-shrink: 0;
+  accent-color: #3659e9;
+}
+.review-list small {
+  display: block;
+  margin-left: 27px;
+}
+.review-list details {
+  margin-left: 27px;
+  font-size: 12px;
+}
+.review-list article details p {
+  overflow-wrap: anywhere;
+}
+.review-list label {
+  font-weight: 600;
+}
+@media (max-width: 550px) {
+  .review {
+    padding: 16px;
+  }
+  .review-list small,
+  .review-list details {
+    margin-left: 0;
+  }
+  .review .session-actions .button {
+    width: 100%;
+  }
+}

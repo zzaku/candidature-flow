@@ -110,6 +110,8 @@ test('spontanées programmées en simulation, exclusions appliquées et aucun ap
   const tasks = db
     .prepare('select t.mode,t.company from tasks t join executions e on e.campaign=t.campaign where e.rule=?')
     .all(id);
-  assert.equal(tasks.length, 4);
+  assert.equal(tasks.length, 8);
+  assert.ok(tasks.some((t) => t.company === 'Ville de Louveciennes'));
+  assert.equal(new Set(tasks.map((t) => t.company)).size, tasks.length);
   assert.ok(tasks.every((t) => t.mode === 'simulation' && !/Gelin|Cnam/.test(t.company)));
 });

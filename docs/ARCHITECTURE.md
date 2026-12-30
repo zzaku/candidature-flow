@@ -29,3 +29,11 @@ GET /api/live diffuse des instantanés locaux par Server-Sent Events. Le navigat
 ## Navigateur et extension
 
 Le serveur Playwright ouvre un contexte neuf. Le parcours vérifie l’origine et la référence, l’autorisation des URL et la présence des pièces. Une confirmation automatique nécessite une nouvelle réponse POST réussie sur la référence autorisée et un signal visible du portail. L’extension MV3 conserve activeTab, scripting et storage. Elle partage extension/fields.js et reste manuelle. Aucune protection de site ni demande de consentement n’est contournée.
+
+## Schéma v8 et contrôles
+
+Les migrations v6 à v8 ajoutent les permissions par URL exacte et échéance, des tableaux facultatifs désactivés et les archives PDF identifiées par leur empreinte. La migration conserve les lignes existantes. La réconciliation archive les états précédents dans les versions privées de documents. Le rétablissement des données d’un autre onglet exige une action explicite.
+
+Le contrôle préalable examine les dossiers de la révision synchronisée. Les propositions d’autorisation expirent après dix minutes. Le serveur limite les destinations dérivées aux références et hôtes compatibles. La vérification BPCE rapproche la référence et le lien du dernier catalogue complet. La mise en file revalide les critères et les contrôles de campagne restent actifs à chaque étape. Un doute après exposition impose une vérification.
+
+Les relances référencent la tâche SMTP acceptée et ont une identité distincte par envoi initial. Elles conservent le même dossier, le destinataire, le profil validé et les contrôles de quota. L’instantané est vérifié à nouveau juste avant transmission. Le rapprochement de messagerie traite les en-têtes en mémoire sur demande. La confirmation d’une suggestion modifie le dossier et invalide toute relance en attente lors de la prochaine vérification.

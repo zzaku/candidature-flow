@@ -11,6 +11,7 @@ import { control, enqueue } from './queue.js';
 import { allowed } from './web.js';
 import { searchEmployers } from './spontaneous.js';
 import { validEmail } from '../shared/contact.js';
+import { identity } from '../shared/identity.js';
 import { posting } from '../shared/posting.js';
 
 const paris = new Intl.DateTimeFormat('fr-FR', {
@@ -157,7 +158,7 @@ export async function prepareOne() {
       const text = await claude(
         'Lettre de motivation en français. Mentionne le poste et l’entreprise tels quels. Utilise seulement les faits fournis. Aucun ajout de qualification, expérience ou diplôme. Sans champs à compléter.',
         JSON.stringify({
-          profile: { ...profile, email: undefined, phone: undefined },
+          profile: { ...profile, email: undefined, phone: undefined, answers: undefined },
           company: a.company,
           position: a.position,
           description: a.description,
@@ -197,6 +198,8 @@ function fromJob(j: Ranked): Application {
     kind: 'offer',
     email: '',
     offerUrl: j.offerUrl,
+    source: j.source,
+    city: j.city,
     website: '',
     contactName: '',
     notes: '',
@@ -318,7 +321,7 @@ export async function scheduled() {
       ? matches.approved.filter((a) => !already.get(row.id, a.id)).slice(0, s.limit)
       : [];
     const additions: Application[] = [];
-    const key = (a: Application) => (s.direct ? a.email.toLowerCase() : a.offerUrl);
+    const key = (a: Application) => (s.direct ? a.email.toLowerCase() : identity(a.offerUrl));
     if (s.mode !== 'simulation') {
       const existing = new Set(
         db
@@ -328,7 +331,7 @@ export async function scheduled() {
               : "select ref from dossiers union select json_extract(input,'$.offerUrl') from drafts",
           )
           .all()
-          .map((row) => row.ref),
+          .map((row) => (s.direct ? row.ref : identity(String(row.ref)))),
       );
       for (const j of chosen) {
         if (additions.length + approved.length >= s.limit) break;

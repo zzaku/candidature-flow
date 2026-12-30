@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, type Dispatch, type SetStateAction } from 'react';
 import { post, fingerprint } from './Sessions';
 import type { Application, CandidateProfile } from './types';
+import { identity } from '../shared/identity';
 import { posting } from '../shared/posting';
 type Plan = { id: string; name: string; state: string; mode: string; enabled: number; due: number };
 type Run = {
@@ -330,7 +331,9 @@ export function usePrepared(update: Dispatch<SetStateAction<Application[]>>) {
               if (
                 row.rule &&
                 !next.some((i) =>
-                  a.kind === 'spontaneous' ? i.email === a.email : i.offerUrl === a.offerUrl,
+                  a.kind === 'spontaneous'
+                    ? i.email === a.email
+                    : identity(i.offerUrl) === identity(a.offerUrl),
                 )
               )
                 next.unshift(a);

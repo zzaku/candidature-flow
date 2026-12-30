@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CandidatureFlow — Assistant de formulaire",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Préremplit les champs courants d’un formulaire de candidature. Ne soumet jamais le formulaire.",
   "permissions": ["activeTab", "scripting", "storage"],
   "action": {

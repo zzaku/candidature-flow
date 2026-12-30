@@ -1,7 +1,12 @@
 import { usePrepared } from './Automation';
 import { Sessions, useSessions, post, fingerprint } from './Sessions';
+import { Followup } from './Followup';
+import { Versions } from './Versions';
+import { letterIssue } from '../shared/review';
+import { identity } from '../shared/identity';
 import { validEmail, recruitmentEmail, siteUrl } from '../shared/contact';
-import { posting } from '../shared/posting';
+import { AnswerBook, Permissions, SiteReview, type Review } from './Review';
+import { posting, bpceId } from '../shared/posting';
 import { combine, display, fields, keys, type FieldKey } from './lib/profile';
 import { readBackup } from './lib/backup';
 import { Search } from './Search';
@@ -19,6 +24,7 @@ const statusLabels: Record<ApplicationStatus, string> = {
   ready: 'Lettre prête',
   sent: 'Envoyée',
   to_complete: 'À compléter sur le site',
+  interview: 'Entretien',
   replied: 'Réponse reçue',
   rejected: 'Sans suite',
 };
@@ -28,6 +34,7 @@ const statusClasses: Record<ApplicationStatus, string> = {
   ready: 'status-ready',
   sent: 'status-sent',
   to_complete: 'status-complete',
+  interview: 'status-ready',
   replied: 'status-replied',
   rejected: 'status-rejected',
 };
@@ -495,9 +502,11 @@ function App() {
   const selectedApplications = applications.filter((item) => selectedIds.includes(item.id));
   const readyCount = applications.filter((item) => item.status === 'ready').length;
   const sentCount = applications.filter(
-    (item) => ['sent', 'replied', 'rejected'].includes(item.status) || item.sentAt,
+    (item) => ['sent', 'replied', 'interview', 'rejected'].includes(item.status) || item.sentAt,
   ).length;
-  const replyCount = applications.filter((item) => item.status === 'replied').length;
+  const replyCount = applications.filter((item) =>
+    ['replied', 'interview', 'rejected'].includes(item.status),
+  ).length;
   const responseRate = sentCount ? Math.round((replyCount / sentCount) * 100) : 0;
 
   function updateApplication(id: string, patch: Partial<Application>): void {
@@ -591,7 +600,9 @@ function App() {
     const targets =
       batchTargets ??
       (selectedApplications.length
-        ? selectedApplications.filter((a) => !a.sentAt && !['sent', 'replied', 'rejected'].includes(a.status))
+        ? selectedApplications.filter(
+            (a) => !a.sentAt && !['sent', 'replied', 'interview', 'rejected'].includes(a.status),
+          )
         : applications.filter((item) => item.status === 'draft'));
     if (!targets.length) {
       setNotice({ type: 'info', text: 'Sélectionne des candidatures à préparer ou ajoute une entreprise.' });
@@ -661,6 +672,16 @@ function App() {
     });
   }, [queue]);
   type Contact = { email: string; apply: string; closed: boolean; auto?: boolean; failed?: boolean };
+  const [permissionEpoch, refreshPermissions] = useState(0);
+  const [review, setReview] = useState<Review>();
+  function changed() {
+    setContacts({});
+    refreshPermissions((n) => n + 1);
+    fetch('/api/config')
+      .then((r) => r.json())
+      .then(setConfig)
+      .catch(() => {});
+  }
   const [contacts, setContacts] = useState<Record<string, Contact>>({});
   const [webBusy, setWebBusy] = useState('');
 
@@ -698,7 +719,7 @@ function App() {
     return () => {
       cancel = true;
     };
-  }, [links]);
+  }, [links, permissionEpoch]);
   useEffect(() => {
     const enrich = (a: Application) => {
       if (
@@ -750,13 +771,48 @@ function App() {
     !contacts[a.offerUrl]?.closed;
   const byMail = (a: Application) => ready(a) && !a.emailOptOut && validEmail(a.email);
   const mailTargets = selectedApplications.filter(byMail);
-  const sites = selectedApplications.filter((a) => ready(a) && !validEmail(a.email) && siteUrl(a));
+  const siteReady = (a: Application) =>
+    a.kind === 'offer' &&
+    !!siteUrl(a) &&
+    !pendingMail(a) &&
+    !a.sentAt &&
+    a.status === 'ready' &&
+    !!a.letter.trim() &&
+    !byMail(a);
+  const sites = selectedApplications.filter(siteReady);
+  const [resume, enableResume] = useState(false);
   const [autoBatch, setAutoBatch] = useState(false);
   const [parallelism, setParallelism] = useState(2);
-  const webTargets = sites.filter((a) => posting(a.offerUrl) && contacts[a.offerUrl]?.auto !== false);
-  const authorized = webTargets.filter((a) => contacts[a.offerUrl]?.auto);
-  async function startBatch(targets: Application[], automatic: boolean) {
+  const webTargets = sites;
+  const filteredSites = filteredApplications.filter(siteReady).slice(0, 2000);
+  const authorized = webTargets.filter((a) => !a.manual && !bpceId(a.offerUrl) && contacts[a.offerUrl]?.auto);
+  async function checkSites(targets: Application[], automatic = false) {
     if (webBusy || !targets.length) return;
+    setWebBusy(targets[0].id);
+    try {
+      const revision = await session.save();
+      const data: Review = await post('/api/preflight', { ids: targets.map((a) => a.id), revision });
+      if (data.results.length !== targets.length) throw Error('Sélection à actualiser.');
+      if (
+        data.missing.length ||
+        data.results.some((r) => !r.eligible || r.urls.length) ||
+        targets.some((a) => a.manual)
+      ) {
+        setActiveApplication(null);
+        setReview({ ...data, targets });
+      } else
+        await startBatch(
+          targets,
+          automatic && data.results.every((r) => r.auto) && targets.every((a) => contacts[a.offerUrl]?.auto),
+        );
+    } catch (e) {
+      setNotice({ type: 'error', text: (e as Error).message });
+    } finally {
+      setWebBusy('');
+    }
+  }
+  async function startBatch(targets: Application[], automatic: boolean) {
+    if (!targets.length) return;
     if (!cvFile || !profile.name.trim() || !validEmail(profile.email)) {
       setNotice({ type: 'error', text: 'Vérifie ton nom, ton e-mail et ton CV avant de commencer.' });
       return;
@@ -771,9 +827,7 @@ function App() {
           a.position +
           ' · ' +
           new URL(a.offerUrl).hostname +
-          (automatic && contacts[a.offerUrl]?.auto
-            ? ' (envoi automatique)'
-            : ' (validation finale manuelle)'),
+          (automatic && !bpceId(a.offerUrl) ? ' (envoi automatique)' : ' (validation finale manuelle)'),
       )
       .join('\n');
     if (
@@ -783,6 +837,9 @@ function App() {
           ' dossier(s), jusqu’à ' +
           parallel +
           ' à la fois ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
+          (resume
+            ? 'En cas de blocage, le préremplissage pourra reprendre une fois sur la nouvelle étape pendant 60 secondes.\n'
+            : '') +
           description,
       )
     )
@@ -806,7 +863,8 @@ function App() {
           candidateName: profile.name,
           url: a.offerUrl,
           letter: a.letter,
-          auto: automatic && !!contacts[a.offerUrl]?.auto,
+          resume,
+          auto: automatic && !bpceId(a.offerUrl),
         })),
       });
       setActiveApplication(null);
@@ -823,7 +881,7 @@ function App() {
     }
   }
   function applyWeb(a: Application, auto = false) {
-    if (posting(a.offerUrl) && ready(a) && contacts[a.offerUrl]?.auto !== false) return startBatch([a], auto);
+    if (a.kind === 'offer' && posting(a.offerUrl) && (siteReady(a) || ready(a))) return checkSites([a], auto);
     const link = siteUrl(a);
     if (link) window.open(link, '_blank', 'noopener,noreferrer');
   }
@@ -831,8 +889,13 @@ function App() {
     const link = siteUrl(a);
     const info = contacts[a.offerUrl];
     const assisted =
-      info?.auto !== false && ready(a) && posting(link) && cvFile && profile.name.trim() && profile.email;
-    if (a.sentAt || ['sent', 'replied', 'rejected'].includes(a.status)) return null;
+      a.kind === 'offer' &&
+      (siteReady(a) || ready(a)) &&
+      posting(link) &&
+      cvFile &&
+      profile.name.trim() &&
+      profile.email;
+    if (a.sentAt || ['sent', 'replied', 'interview', 'rejected'].includes(a.status)) return null;
     const pending = pendingMail(a);
     if (pending)
       return (
@@ -844,7 +907,7 @@ function App() {
     return (
       <div className="send-actions">
         {detail && posting(link) && info?.auto === false && (
-          <small>URL non autorisée pour Playwright. Le lien ouvre le formulaire manuel.</small>
+          <small>Vérifie le site pour autoriser son préremplissage.</small>
         )}
         {byMail(a) && (
           <button
@@ -857,7 +920,13 @@ function App() {
         )}
         {link && (
           <button className="button button-soft" disabled={!!webBusy} onClick={() => applyWeb(a)}>
-            {webBusy === a.id ? 'Ouverture…' : assisted ? 'Postuler sur le site' : 'Ouvrir le site'}
+            {webBusy === a.id
+              ? 'Ouverture…'
+              : assisted
+                ? info?.auto
+                  ? 'Postuler sur le site'
+                  : 'Vérifier le site'
+                : 'Ouvrir le site'}
           </button>
         )}
         {!link && !validEmail(a.email) && (
@@ -865,7 +934,7 @@ function App() {
             Ajouter un contact
           </button>
         )}
-        {detail && assisted && info?.auto && (
+        {detail && assisted && !bpceId(a.offerUrl) && info?.auto && (
           <button className="button button-primary" disabled={!!webBusy} onClick={() => applyWeb(a, true)}>
             Autoriser l’envoi automatique sur ce site
           </button>
@@ -906,6 +975,18 @@ function App() {
     if (problem || !cvFile) {
       setActiveApplication(null);
       setNotice({ type: 'error', text: problem || 'CV manquant.' });
+      return;
+    }
+    if (real && targets.some((a) => letterIssue(a))) {
+      setNotice({
+        type: 'error',
+        text:
+          'Lettre à corriger · ' +
+          targets
+            .filter((a) => letterIssue(a))
+            .map((a) => a.company + ' (' + letterIssue(a) + ')')
+            .join(', '),
+      });
       return;
     }
     if (
@@ -1198,6 +1279,23 @@ function App() {
             </div>
           )}
 
+          {session.issue && view !== 'sessions' && (
+            <div className="notice notice-error">
+              {session.issue}{' '}
+              <button className="button button-soft" onClick={() => setView('sessions')}>
+                Voir les copies
+              </button>
+            </div>
+          )}
+          {review && (
+            <SiteReview
+              review={review}
+              close={() => setReview(undefined)}
+              launch={startBatch}
+              changed={changed}
+              mark={(id) => updateApplication(id, { status: 'sent', sentAt: new Date().toISOString() })}
+            />
+          )}
           {view === 'sessions' && (
             <Sessions
               session={session}
@@ -1241,17 +1339,23 @@ function App() {
               items={applications}
               add={(jobs) => {
                 const next: Application[] = [
-                  ...jobs.map((job) => ({
-                    ...newApplication(),
-                    company: job.company,
-                    position: job.position,
-                    kind: 'offer' as const,
-                    manual: job.manual,
-                    reference: job.reference,
-                    deadline: job.deadline,
-                    offerUrl: job.offerUrl,
-                    description: job.description.slice(0, 7000),
-                  })),
+                  ...jobs
+                    .filter(
+                      (job) => !applications.some((a) => identity(a.offerUrl) === identity(job.offerUrl)),
+                    )
+                    .map((job) => ({
+                      source: job.source,
+                      city: job.city,
+                      ...newApplication(),
+                      company: job.company,
+                      position: job.position,
+                      kind: 'offer' as const,
+                      manual: job.manual,
+                      reference: job.reference,
+                      deadline: job.deadline,
+                      offerUrl: job.offerUrl,
+                      description: job.description.slice(0, 7000),
+                    })),
                   ...applications,
                 ];
                 try {
@@ -1344,19 +1448,14 @@ function App() {
                 </div>
               </section>
 
-              <details className="panel discovery">
-                <summary>Calendrier des relances · J+7</summary>
-                {applications
-                  .filter((i) => i.status === 'sent' && i.sentAt)
-                  .sort((a, b) => String(a.sentAt).localeCompare(String(b.sentAt)))
-                  .map((i) => (
-                    <p key={i.id}>
-                      {new Date(Date.parse(i.sentAt!) + 7 * 86400000).toLocaleDateString('fr-FR')} ·{' '}
-                      {i.company} — {i.position}
-                    </p>
-                  ))}
-                {!applications.some((i) => i.status === 'sent' && i.sentAt) && <p>Aucune relance prévue.</p>}
-              </details>
+              <Followup
+                applications={applications}
+                profile={profile}
+                session={session}
+                update={updateApplication}
+                cv={cvFile}
+                smtp={config.smtpReady}
+              />
               <section className="stats-grid">
                 <StatCard
                   label="Candidatures suivies"
@@ -1504,6 +1603,7 @@ function App() {
                   <option value="ready">Lettres prêtes</option>
                   <option value="sent">Envoyées</option>
                   <option value="to_complete">À compléter sur le site</option>
+                  <option value="interview">Entretiens</option>
                   <option value="replied">Réponse reçue</option>
                   <option value="rejected">Sans suite</option>
                   <option value="spontaneous">Spontanées</option>
@@ -1513,13 +1613,27 @@ function App() {
               <button className="button button-soft" onClick={() => setView('sessions')}>
                 Voir les sessions ({queue.length})
               </button>
+              {!selectedIds.length && filteredSites.length > 0 && (
+                <button
+                  className="button button-primary"
+                  disabled={!!webBusy}
+                  onClick={() => {
+                    const batch = filteredSites;
+                    setSelectedIds(batch.map((a) => a.id));
+                    void checkSites(batch);
+                  }}
+                >
+                  Vérifier toutes les offres sur site ({filteredSites.length})
+                </button>
+              )}
               {selectedIds.length > 0 && (
                 <div className="bulk-toolbar">
                   <div>
                     <strong>{selectedIds.length} sélectionnée(s)</strong>
                     <span>
                       {mailTargets.length} par e-mail · {sites.length} sur site ·{' '}
-                      {selectedApplications.length - mailTargets.length - sites.length} autres
+                      {selectedApplications.length - mailTargets.length - sites.length} à préparer ou déjà
+                      traitées
                     </span>
                     {sites.length > 0 && (
                       <span>
@@ -1554,6 +1668,14 @@ function App() {
                             </select>
                           </label>
                         )}
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={resume}
+                            onChange={(e) => enableResume(e.target.checked)}
+                          />
+                          Reprendre la saisie après mon intervention (60 s)
+                        </label>
                         {authorized.length > 0 && (
                           <label>
                             <input
@@ -1567,9 +1689,9 @@ function App() {
                         <button
                           className="button button-primary"
                           disabled={!!webBusy || aiGenerating}
-                          onClick={() => startBatch(webTargets, autoBatch)}
+                          onClick={() => checkSites(webTargets, autoBatch)}
                         >
-                          Enchaîner les sites ({webTargets.length})
+                          {webBusy ? 'Vérification…' : 'Enchaîner les sites (' + webTargets.length + ')'}
                         </button>
                         {!authorized.length && (
                           <small>Préremplissage et étapes automatiques · validation finale manuelle</small>
@@ -1732,6 +1854,8 @@ function App() {
                 </button>
               </section>
               {cvPanel}
+              <Versions items={applications} save={session.save} activate={setCvFile} />
+              <AnswerBook value={profile.answers} save={(v) => updateProfile('answers', v)} />
               <div className="profile-layout">
                 <section className="panel profile-form">
                   <div className="panel-heading">
@@ -1930,6 +2054,7 @@ function App() {
                   />
                 </label>
               </section>
+              <Permissions changed={changed} />
               <div className="settings-grid">
                 <section className="panel setting-card">
                   <div className="setting-card-top">
@@ -2448,6 +2573,26 @@ function ApplicationDetail({
                 {application.letter ? `${application.letter.trim().split(/\s+/).length} MOTS` : 'NON GÉNÉRÉE'}
               </span>
             </div>
+            {application.letter && letterIssue(application) && (
+              <p role="alert">{letterIssue(application)} · corrige avant envoi.</p>
+            )}
+            {application.email && application.emailOptOut && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={false}
+                  onChange={() => {
+                    if (
+                      confirm(
+                        'As-tu vérifié que cette adresse de recrutement accepte ce type de candidature et qu’aucun refus ne s’applique ?',
+                      )
+                    )
+                      onUpdate({ emailOptOut: false });
+                  }}
+                />
+                Valider ce destinataire après vérification
+              </label>
+            )}
             <div className="letter-toolbar">
               <button className="button button-soft" onClick={onGenerate} disabled={generating}>
                 <Icon name="spark" />

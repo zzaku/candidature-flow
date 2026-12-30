@@ -1,3 +1,4 @@
+import { identity } from '../shared/identity.js';
 import { parse } from 'csv-parse';
 import PostalMime from 'postal-mime';
 import { Readable } from 'node:stream';
@@ -198,7 +199,28 @@ export async function localFile(type: 'csv' | 'eml' | 'links', bytes: Buffer) {
     0,
     500,
   );
-  return urls.map((url) =>
-    normalize('local', { position: title, company: new URL(url).hostname, url, reference: hash(url) })!,
+  const useful =
+    type !== 'eml'
+      ? urls
+      : urls.filter((url) => {
+          const u = new URL(url);
+          if (
+            /unsubscribe|desabonn|désabonn|manage.alert|privacy|tracking.pixel|preferences|\/help\/|\/login|\/support|\.(png|svg|jpe?g|gif)$/i.test(
+              u.pathname + u.search,
+            )
+          )
+            return false;
+          if (/(^|\.)indeed\.(fr|com)$/.test(u.hostname)) return identity(url).startsWith('indeed:');
+          if (/(^|\.)welcometothejungle\.com$/.test(u.hostname)) return /\/jobs\/[^/]+/.test(u.pathname);
+          if (/(^|\.)linkedin\.com$/.test(u.hostname)) return identity(url).startsWith('linkedin:');
+          return u.pathname !== '/' || !!u.search;
+        });
+  return [...new Map(useful.map((u) => [identity(u), u])).values()].map((url) =>
+    normalize('local', {
+      position: title,
+      company: new URL(url).hostname,
+      url,
+      reference: hash(identity(url)),
+    })!,
   );
 }

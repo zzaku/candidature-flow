@@ -1,3 +1,5 @@
+import { identity, boardLinks } from '../shared/identity';
+import { Journey } from './Connectors';
 import { RuleForm } from './Automation';
 import { Connectors, Prospects } from './Connectors';
 import { Spontaneous, type Employer } from './Spontaneous';
@@ -13,6 +15,7 @@ const labels = {
   bpce: 'Groupe BPCE',
   csp: 'Choisir le service public',
   local: 'Mes imports',
+  france: 'France Travail · API',
 };
 type Source = keyof typeof labels;
 const all = Object.keys(labels) as Source[];
@@ -24,6 +27,7 @@ type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'
   local: boolean;
   km?: number;
   score: number;
+  compatibility?: number;
   key: string;
   reference: string;
   similar: boolean;
@@ -35,6 +39,7 @@ type Job = Pick<Application, 'company' | 'position' | 'offerUrl' | 'description'
 };
 type Result = {
   snapshot?: string;
+  known?: string[];
   stats?: { key: string; before: number; after: number; state: string; error: string; retry: number }[];
   excluded?: Record<string, number>;
   cities?: string[];
@@ -84,6 +89,7 @@ export function Search({
   const [geo, setGeo] = useState({ lat: '', lon: '', radius: '' });
   const [previewCount, setPreviewCount] = useState(40),
     [amount, setAmount] = useState(100);
+  const [picked, pick] = useState<string[]>([]);
   const [selected, select] = useState(false),
     [omitted, omit] = useState<string[]>([]),
     [preview, setPreview] = useState<Job[]>([]);
@@ -98,15 +104,33 @@ export function Search({
     [page, setPage] = useState(1);
   const [result, setResult] = useState<Result | null>(null),
     [advice, setAdvice] = useState<Record<string, string>>({});
+  const [added, remember] = useState<string[]>([]);
+  function recordAdded(rows: Job[]) {
+    const ids = rows.map((j) => j.key);
+    remember((prev) => [...new Set([...prev, ...ids])]);
+    setResult((old) => old && { ...old, known: [...new Set([...(old.known || []), ...ids])] });
+    pick((keys) => keys.filter((key) => !ids.includes(key)));
+    setPreview((prev) => prev.filter((j) => !ids.includes(j.key)));
+  }
+  const known = new Set([
+    ...(result?.known || []),
+    ...added,
+    ...items.filter((a) => a.offerUrl).map((a) => identity(a.offerUrl)),
+  ]);
+  const prior = (j: Job) => known.has(j.key) || known.has(identity(j.offerUrl));
+  const checked = (j: Job) => !prior(j) && (selected ? !omitted.includes(j.key) : picked.includes(j.key));
+  const count = selected
+    ? Math.max(0, (result?.total || 0) - new Set([...(result?.known || []), ...added, ...omitted]).size)
+    : picked.filter((k) => !known.has(k)).length;
   useEffect(() => {
     if (!result?.snapshot) return;
     try {
       localStorage.setItem(
         'flow.selection',
-        JSON.stringify({ snapshot: result.snapshot, selected, omitted, at: Date.now() }),
+        JSON.stringify({ snapshot: result.snapshot, selected, picked, omitted, at: Date.now() }),
       );
     } catch {}
-  }, [result, selected, omitted]);
+  }, [result, selected, omitted, picked]);
   async function restoreSelection() {
     try {
       const data = JSON.parse(localStorage.getItem('flow.selection') || 'null');
@@ -117,9 +141,11 @@ export function Search({
         body: JSON.stringify({ ...options, ai: false, page: 1, snapshot: data.snapshot }),
       });
       if (!r.ok) throw Error();
+      remember([]);
       setResult(await r.json());
       setPage(1);
       select(data.selected);
+      pick(data.picked || []);
       omit(data.omitted);
       setPreview([]);
       setNotice('Dernière sélection restaurée. Relance la recherche pour appliquer les filtres actuels.');
@@ -174,7 +200,9 @@ export function Search({
   };
   async function load(n: number, fresh = false) {
     if (fresh) {
+      remember([]);
       select(false);
+      pick([]);
       omit([]);
       setPreview([]);
     }
@@ -338,7 +366,7 @@ export function Search({
           <fieldset disabled={busy}>
             {direct ? (
               <p className="scope">
-                Adresses publiées par les employeurs · 6 contacts de référence et recherche sur les trois
+                Adresses publiées par les employeurs · 10 contacts de référence et recherche sur les trois
                 portails
               </p>
             ) : (
@@ -603,6 +631,36 @@ export function Search({
             </button>
           </fieldset>
         </form>
+        {!direct && (
+          <div className="external-search">
+            <strong>Étendre ma recherche</strong>
+            <div className="session-actions">
+              {Object.entries(
+                boardLinks(q || profile.headline, city || (zone === 'idf' ? 'Île-de-France' : profile.city)),
+              ).map(([name, url]) => (
+                <a target="_blank" rel="noreferrer" key={name} href={url}>
+                  {name} ↗
+                </a>
+              ))}
+            </div>
+            <small>
+              Recherche sur le site au clic. Garde les offres avec l’extension ou importe les liens, le CSV ou
+              les alertes dans « Mes imports ». Aucune candidature envoyée ici.
+            </small>
+            <button
+              className="button button-outline"
+              onClick={() => {
+                const target = window.document.querySelector<HTMLDetailsElement>('#imports');
+                if (target) {
+                  target.open = true;
+                  target.scrollIntoView();
+                }
+              }}
+            >
+              Importer des offres
+            </button>
+          </div>
+        )}
         {!direct && !result && localStorage.getItem('flow.selection') && (
           <button className="button button-outline" disabled={busy} onClick={restoreSelection}>
             Reprendre la dernière sélection
@@ -654,13 +712,14 @@ export function Search({
                     checked={selected}
                     onChange={(e) => {
                       select(e.target.checked);
+                      pick([]);
                       omit([]);
                       setPreview([]);
                     }}
                   />{' '}
                   Sélectionner tous les résultats filtrés
                 </label>
-                {selected && (
+                {(selected || count > 0) && (
                   <button
                     className="button button-outline"
                     onClick={async () => {
@@ -668,10 +727,8 @@ export function Search({
                         const r = await fetch('/api/snapshot/' + result.snapshot);
                         if (!r.ok) throw Error();
                         const jobs: Job[] = await r.json();
-                        const skip = new Set(omitted),
-                          known = new Set(items.map((a) => a.offerUrl));
-                        const chosen = jobs.filter((j) => !skip.has(j.key) && !known.has(j.offerUrl));
-                        setAmount(Math.min(100, chosen.length));
+                        const chosen = jobs.filter(checked);
+                        setAmount(chosen.length);
                         setPreviewCount(40);
                         setPreview(chosen);
                         if (!chosen.length) setNotice('Aucun nouveau dossier.');
@@ -680,7 +737,7 @@ export function Search({
                       }
                     }}
                   >
-                    Aperçu ({result.total - omitted.length})
+                    Aperçu ({count})
                   </button>
                 )}
               </div>
@@ -719,8 +776,11 @@ export function Search({
                       setNotice('Espace navigateur insuffisant. Diminue le nombre de brouillons à ajouter.');
                       return;
                     }
+                    recordAdded(preview.slice(0, amount));
                     const rest = preview.slice(amount);
-                    select(!!rest.length);
+                    select(false);
+                    pick(rest.map((j) => j.key));
+                    omit([]);
                     setPreview(rest);
                     setAmount(Math.min(amount, rest.length));
                     setNotice('Dossiers ajoutés à Mes candidatures. Aucune transmission.');
@@ -735,19 +795,21 @@ export function Search({
         {employers && <Spontaneous rows={employers} items={items} prepare={prepare} />}
         {result?.jobs.map((j) => (
           <article key={j.key || j.offerUrl}>
-            {selected && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={!omitted.includes(j.key)}
-                  onChange={(e) => {
+            <label>
+              <input
+                type="checkbox"
+                checked={checked(j)}
+                disabled={prior(j)}
+                aria-label={'Inclure ' + j.position + ' · ' + j.company}
+                onChange={(e) => {
+                  if (selected)
                     omit(e.target.checked ? omitted.filter((k) => k !== j.key) : [...omitted, j.key]);
-                    setPreview([]);
-                  }}
-                />{' '}
-                Inclure ce poste
-              </label>
-            )}
+                  else pick(e.target.checked ? [...picked, j.key] : picked.filter((k) => k !== j.key));
+                  setPreview([]);
+                }}
+              />{' '}
+              {prior(j) ? 'Déjà dans ton historique' : 'Inclure ce poste'}
+            </label>
             <small>
               {labels[j.source]} · {j.company}
             </small>
@@ -756,7 +818,11 @@ export function Search({
                 {j.position} ↗
               </a>
             </h3>
-            <p>{[j.city, j.contract].filter(Boolean).join(' · ')}</p>
+            <p>
+              {[j.city, j.contract].filter(Boolean).join(' · ')} ·{' '}
+              <b>Compatibilité {j.compatibility ?? Math.min(100, j.score)}/100</b>
+            </p>
+            {j.city && profile.city && <Journey from={profile.city} to={j.city} />}
             {(j.matches.length > 0 || j.local) && (
               <div className="reason">
                 {[...(j.local ? ['Proche de ta ville'] : []), ...j.matches].join(' · ')}
@@ -780,13 +846,17 @@ export function Search({
             </p>
             <button
               className="button button-primary"
-              disabled={items.some((i) => i.offerUrl === j.offerUrl)}
+              disabled={prior(j)}
               onClick={() => {
                 if (!add([j]))
                   setNotice('Espace navigateur insuffisant. Vérifie la sauvegarde dans Sessions.');
+                else {
+                  recordAdded([j]);
+                  setPreview([]);
+                }
               }}
             >
-              {items.some((i) => i.offerUrl === j.offerUrl) ? 'Déjà ajouté' : 'Ajouter au suivi'}
+              {prior(j) ? 'Déjà ajouté' : 'Ajouter au suivi'}
             </button>
             {!direct && aiReady && background && (
               <button

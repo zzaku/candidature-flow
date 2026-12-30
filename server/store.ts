@@ -65,6 +65,9 @@ const migrations = [
  CREATE INDEX due_rule ON rules(enabled,due);`,
   `ALTER TABLE campaigns ADD COLUMN parallelism INTEGER NOT NULL DEFAULT 1 CHECK(parallelism BETWEEN 1 AND 3);
  CREATE INDEX active_tasks ON tasks(mode,campaign) WHERE owner IS NOT NULL;`,
+  `CREATE TABLE IF NOT EXISTS permissions(url TEXT PRIMARY KEY, expires INTEGER NOT NULL);`,
+  `INSERT OR IGNORE INTO boards VALUES ('smart','Veolia',0),('smart','ALTEN',0),('smart','Assystem',0),('smart','EgisGroup',0),('smart','Intermarche',0),('smart','AveryDennison',0),('smart','SGS',0),('smart','Devoteam',0),('smart','Socotec',0),('smart','MAZARS',0),('smart','Ubisoft2',0),('smart','BoschGroup',0),('smart','Boulanger',0),('smart','HanaGroup',0),('smart','SIXT',0),('smart','SEGULATechnologies',0),('smart','Courir',0),('smart','Talan',0),('smart','Wavestone1',0),('smart','JYSK',0),('smart','Believe',0),('smart','GroupeHospitalierParisSaintJoseph',0);`,
+  `CREATE TABLE IF NOT EXISTS resumes(id text primary key,label text,pdf blob,created integer);`,
 ];
 const version = () => Number(db.prepare('pragma user_version').get()?.user_version);
 if (version() > migrations.length) throw Error('Base plus récente que le serveur');
@@ -89,11 +92,15 @@ export function workspace() {
 export function sync(
   value: { profile: unknown; applications: { id: string; offerUrl?: string }[]; preferences?: unknown },
   base?: string,
+  archive?: unknown,
 ) {
   const data = JSON.stringify(value),
     revision = hash(data);
   return transaction(() => {
     const last = db.prepare('select revision from workspace').get()?.revision;
+    if (archive && last === base) {
+      documentVersion('merge', JSON.stringify({ server: workspace(), browser: archive }));
+    }
     if (last === revision) return revision;
     if (last !== base) throw Error('conflict');
     db.prepare('insert or replace into workspace values(1,?,?)').run(revision, data);
