@@ -145,3 +145,41 @@ test('CSV en flux, alertes EML sans pixels et accès non configuré', async (t) 
   }
   assert.equal((await prospects({ rome: 'A0000', commune: '75056' })).companies.length, 0);
 });
+test('référence publique réutilisée, identifiant régional et lieux multiples', async (t) => {
+  const { collectBoard } = await import('../server/collect.ts');
+  const csv =
+    "référence de l'offre;Titre de l'annonce;Ville;URL candidature\nX;Conseil;Paris;https://example.org/a\nX;Conseil;Lyon;https://example.org/a\nX;Conseil;Paris;https://example.org/b";
+  t.mock.method(globalThis, 'fetch', async (u) =>
+    u.startsWith('https://www.data.gouv.fr')
+      ? Response.json({
+          license: 'lov2',
+          resources: [
+            {
+              format: 'csv',
+              url: 'https://bpce.opendatasoft.com/test',
+              last_modified: new Date().toISOString(),
+            },
+          ],
+        })
+      : new Response(csv),
+  );
+  const result = await collectBoard({ source: 'bpce', board: 'bpce' });
+  assert.equal(result.rows.length, 2);
+  assert.equal(rank(result.rows, f).length, 2);
+  assert.deepEqual(result.rows.find((r) => r.offerUrl.endsWith('/a')).locations.sort(), ['Lyon', 'Paris']);
+  const { normalize } = await import('../server/public.ts');
+  const rows = ['1', '2'].map((id) => normalize('region', { id, ref: 'X', 'Titre du poste': 'Assistant' }));
+  assert.equal(rank(rows, f).length, 2);
+});
+test('archive de 85 002 entrées en flux, sans troncature', async () => {
+  const { csvRows } = await import('../server/public.ts');
+  const { Readable } = await import('node:stream');
+  async function* chunks() {
+    yield 'Référence;Intitulé du poste\n';
+    for (let i = 0; i < 85; i++) yield 'A;Exemple\n'.repeat(1000);
+    yield 'B;Exemple\nC;Exemple\n';
+  }
+  let n = 0;
+  for await (const row of csvRows(Readable.from(chunks()), 'csp')) n++;
+  assert.equal(n, 85002);
+});
