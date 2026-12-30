@@ -58,7 +58,7 @@ fillButton.addEventListener('click', async () => {
         !confirm('Transmettre les PDF sélectionnés à ' + new URL(tab.url).origin + ' ?'))
     )
       return;
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['fields.js', 'content.js'] });
     const response = await chrome.tabs.sendMessage(tab.id, {
       type: 'CANDIDATURE_FLOW_FILL',
       profile,

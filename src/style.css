@@ -298,3 +298,36 @@ input[type="checkbox"] { accent-color: #4568f1; width: 13px; height: 13px; curso
 .batch-tools{justify-content:space-between;background:#eef3ff;border:1px solid #d6e0ff;padding:14px;border-radius:12px;margin:12px 0;font-size:14px}
 .batch-tools[role=status]{position:sticky;top:70px;z-index:8}
 .employers label{cursor:pointer;font-size:15px}.employers a{font-size:13px;color:#3454b6}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.session-actions label {
+  display: grid;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 0.875rem;
+}
+.session-actions select {
+  max-width: min(100%, 240px);
+  padding: 10px;
+  border: 1px solid #becce9;
+  border-radius: 9px;
+  background: white;
+  color: #1c2944;
+}
+.sessions article {
+  border-top: 1px solid #dfe6f3;
+  padding: 16px 0;
+  overflow-wrap: anywhere;
+}
+.sessions p {
+  line-height: 1.55;
+}
+.sessions a {
+  color: #254cc9;
+}

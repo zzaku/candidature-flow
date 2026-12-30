@@ -132,10 +132,10 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   assert.deepEqual(await (await post('/api/queue', job)).json(), { count: 1 });
   await sleep(2600);
   const queue = () => fetch(url + '/api/queue').then((r) => r.json());
-  assert.equal((await queue())[0].state, 'simulé');
+  assert.equal((await queue()).find((q) => q.state !== 'doublon').state, 'simulé');
   await post('/api/queue', { ...job, start: Date.now() + 60000 });
   await post('/api/stop', {});
-  assert.equal((await queue())[0].state, 'annulé');
+  assert.equal((await queue()).find((q) => q.state !== 'doublon').state, 'annulé');
   await page.locator('.mobile-menu').click();
   await page.getByRole('button', { name: 'Recherche', exact: true }).click();
   await page.getByText('Trouver les offres adaptées').waitFor();
@@ -232,6 +232,7 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
     simulated = r.request().postDataJSON();
     return r.fulfill({ json: { count: 1 } });
   });
+  await mixed.route('**/api/workspace', (r) => r.fulfill({ json: { revision: 'fixture' } }));
   await mixed.goto(url);
   await mixed.locator('.mobile-menu').click();
   await mixed.getByRole('button', { name: /Mes candidatures/ }).click();
@@ -249,22 +250,18 @@ test('Chrome, SQLite, refus intersite et simulation sans identifiants', { timeou
   await mixed.locator('.company-cell').first().click();
   assert.equal(await mixed.getByText(/Préparer une candidature spontanée/).count(), 0);
   await mixed.getByRole('dialog').getByRole('button', { name: 'Fermer' }).click();
-  const calls = [];
-  await mixed.route('**/api/web', async (r) => {
-    const payload = r.request().postDataJSON();
-    calls.push(payload);
-    return r.fulfill({
-      json: { message: calls.length === 1 ? 'Contrôle de sécurité détecté' : 'Deuxième dossier traité' },
-    });
-  });
   mixed.once('dialog', (d) => d.accept());
   await mixed.getByText('Enchaîner les sites (2)').click();
-  await mixed.getByText('Deuxième dossier traité', { exact: false }).first().waitFor();
+  await mixed
+    .getByText(/dossier\(s\) en attente/)
+    .first()
+    .waitFor();
+  assert.equal(simulated.mode, 'web');
   assert.deepEqual(
-    calls.map((x) => x.auto),
+    simulated.items.map((x) => x.auto),
     [false, false],
   );
-  assert.notEqual(calls[0].url, calls[1].url);
+  assert.notEqual(simulated.items[0].url, simulated.items[1].url);
   await mixed.locator('.mobile-menu').click();
   await mixed.getByRole('button', { name: 'Recherche', exact: true }).click();
   await mixed.getByRole('button', { name: 'Candidatures spontanées' }).click();
@@ -304,6 +301,7 @@ test('Chrome dynamique, refus des consentements et conservation des valeurs', as
   await page.evaluate(() => {
     window.chrome.runtime = { onMessage: { addListener: (fn) => (window.fill = fn) } };
   });
+  await page.addScriptTag({ path: 'extension/fields.js' });
   await page.addScriptTag({ path: 'extension/content.js' });
   const fill = () =>
     page.evaluate(() =>

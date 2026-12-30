@@ -2,7 +2,14 @@ import { z } from 'zod';
 export function validEmail(value: string) {
   return z.string().email().safeParse(value.trim()).success;
 }
+export function refused(text: string) {
+  const t = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ');
+  return /(?:ne |n’|n').{0,55}(?:pas|plus|aucun).{0,65}(?:cv|candidatur|mail|envoy)|(?:aucun|refus|pas de).{0,40}(?:cv|candidatur|mail)|(?:uniquement|seulement|exclusivement|only).{0,45}(?:site|ligne|formulaire|portal|online)|(?:en ligne|formulaire|online|website|portal).{0,18}(?:only|uniquement|exclusivement)|do not (?:send|email|apply)|no (?:emails|applications)/.test(
+    t,
+  );
+}
 export function recruitmentEmail(text: string) {
+  if (refused(text)) return '';
   const contacts = new Set<string>();
   for (const m of text.matchAll(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi)) {
     const email = m[0].toLowerCase();
@@ -21,8 +28,7 @@ export function recruitmentEmail(text: string) {
     if (
       /(?:envoy|adress|transmet|send|submit|apply|postul).{0,80}(?:cv|candidature|resume|application|par mail|à\s*$|to\s*$)|(?:cv|candidature|resume|applications?)\s*(?:à|to|par mail|:)/i.test(
         context,
-      ) ||
-      /^(recrutement|recruitment|jobs|careers|candidature[s]?)@/i.test(email)
+      )
     )
       contacts.add(email);
   }

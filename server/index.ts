@@ -1,10 +1,12 @@
+import 'dotenv/config';
+import { refused } from '../shared/contact.js';
 import { criteria, searchEmployers } from './spontaneous.js';
-import { allowed, openWeb } from './web.js';
+import { allowed, openWeb, focus } from './web.js';
 import { lookup } from './contact.js';
 import { discover, preferences } from './discovery.js';
 import { installQueue } from './queue.js';
 import { filters, sources, search } from './jobs.js';
-import 'dotenv/config';
+
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,7 +71,7 @@ app.post('/api/cv', upload.single('cv'), async (req, res, next) => {
   }
 });
 
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '32mb' }));
 
 const candidateSchema = z.object({
   name: z.string().min(1).max(120),
@@ -173,53 +175,12 @@ app.post('/api/letter.pdf', async (req, res, next) => {
   }
 });
 
-app.post('/api/web', async (req, res) => {
-  const parsed = z
-    .object({
-      profile: candidateSchema,
-      letter: z.string().trim().min(1).max(12000),
-      url: z.string().url(),
-      approved: z.literal(true),
-      auto: z.boolean(),
-    })
-    .safeParse(req.body);
-  if (!parsed.success) {
-    res.sendStatus(400);
-    return;
-  }
-  try {
-    const controller = new AbortController();
-    res.once('close', () => controller.abort());
-    const { profile, letter, url, auto } = parsed.data;
-    const row = db.prepare('SELECT pdf FROM cv').get();
-    if (!row) {
-      res.sendStatus(409);
-      return;
-    }
-    const info = await lookup(url);
-    if (info.closed) {
-      res.sendStatus(410);
-      return;
-    }
-    res.json(
-      await openWeb(
-        {
-          uuid: info.uuid,
-          url,
-          profile,
-          letter,
-          cv: Buffer.from(row.pdf as Uint8Array),
-          cover: await renderLetterPdf(letter, profile.name),
-        },
-        auto,
-        controller.signal,
-      ),
-    );
-  } catch {
-    res.sendStatus(422);
-  }
+app.post('/api/form/:id', async (req, res) => {
+  const row = db.prepare("select payload from tasks where id=? and mode='web'").get(req.params.id);
+  if (row?.payload && (await focus(JSON.parse(String(row.payload)).url).catch(() => false)))
+    return void res.sendStatus(204);
+  res.status(409).json({ error: 'Fenêtre fermée. Vérifie le dépôt avant de relancer.' });
 });
-
 app.post('/api/contact', async (req, res) => {
   if (typeof req.body.link !== 'string' || req.body.link.length > 2000) {
     res.sendStatus(400);
@@ -227,7 +188,11 @@ app.post('/api/contact', async (req, res) => {
   }
   try {
     const result = await lookup(req.body.link);
-    res.json({ ...result, auto: allowed(result.apply || req.body.link) });
+    res.json({
+      ...result,
+      text: undefined,
+      auto: allowed(req.body.link) && allowed(result.apply || req.body.link),
+    });
   } catch {
     res.sendStatus(502);
   }
@@ -357,12 +322,37 @@ app.post('/api/generate-letter', async (req, res) => {
   }
 });
 
-installQueue(app, async ({ to, subject, body, letter, company, candidateName }, cv, simulate) => {
-  const letterPdf = await renderLetterPdf(letter, candidateName);
-  const safeCompany = company.replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 50) || 'Entreprise';
+installQueue(app, async (m, cv, simulate, guard, web) => {
+  const { to, subject, body, letter, company, candidateName } = m;
+  const fail = (code: string): never => {
+    throw Object.assign(Error(), { code });
+  };
+  const letterPdf = await renderLetterPdf(letter, candidateName).catch(() => fail('PDF'));
   if (simulate) return;
+  const info = m.url ? await lookup(m.url, true) : undefined;
+  if (info?.closed) fail('CLOSED');
+  if (web) {
+    const result = await openWeb(
+      { uuid: info?.uuid, url: m.url, profile: m.profile, letter, cv, cover: letterPdf, guard },
+      m.auto,
+    );
+    return {
+      state: result.confirmed
+        ? 'confirmé web'
+        : result.uncertain
+          ? 'incertain'
+          : result.filled
+            ? 'prérempli'
+            : 'intervention',
+      reason: result.reason || 'review',
+    };
+  }
+  if (info && (refused(info.text || '') || (info.email && info.email !== to))) fail('CONTACT');
+  const safeCompany = company.replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 50) || 'Entreprise';
+
   const transport = createTransport();
-  if (!transport) throw Error();
+  if (!transport) return fail('CONFIG');
+  guard('smtp');
   await transport.sendMail({
     from: process.env.MAIL_FROM ?? process.env.SMTP_USER,
     to,

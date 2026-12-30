@@ -1,15 +1,16 @@
+import { Sessions, useSessions, post, fingerprint } from './Sessions';
 import { validEmail, recruitmentEmail, siteUrl } from '../shared/contact';
 import { posting } from '../shared/posting';
 import { combine, display, fields, keys, type FieldKey } from './lib/profile';
 import { readBackup } from './lib/backup';
 import { Search } from './Search';
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Application, ApplicationStatus, AppConfig, CandidateProfile } from './types';
 import { loadApplications, loadProfile, saveApplications, saveProfile } from './lib/storage';
 import { createLocalLetter, makeEmailSubject } from './lib/letters';
 
-type View = 'search' | 'overview' | 'applications' | 'profile' | 'settings';
+type View = 'sessions' | 'search' | 'overview' | 'applications' | 'profile' | 'settings';
 type Notice = { type: 'success' | 'error' | 'info'; text: string } | null;
 
 const statusLabels: Record<ApplicationStatus, string> = {
@@ -544,7 +545,7 @@ function App() {
     setCsvText('');
     setNotice({
       type: 'success',
-      text: `${fresh.length} candidature(s) importée(s).${fresh.length !== parsed.length ? ` ${parsed.length - fresh.length} doublon(s) ignoré(s).` : ''}`,
+      text: `${fresh.length} candidature(s) importée(s).${fresh.length !== parsed.length ? ` ${parsed.length - fresh.length} exclusion(s) · détails dans Sessions.` : ''}`,
     });
   }
 
@@ -622,36 +623,18 @@ function App() {
   }
 
   const [schedule, setSchedule] = useState('');
-  const [queue, setQueue] = useState<
-    {
-      id: number;
-      application: string;
-      mode: string;
-      due: number;
-      state: string;
-      attempts: number;
-      updated: number;
-    }[]
-  >([]);
-  useEffect(() => {
-    async function refresh() {
-      try {
-        const r = await fetch('/api/queue');
-        if (r.ok) setQueue(await r.json());
-      } catch {
-        /* prochaine synchronisation */
-      }
-    }
-    void refresh();
-    const timer = setInterval(refresh, 3000);
-    return () => clearInterval(timer);
-  }, []);
+  const session = useSessions(profile, applications);
+  const { queue } = session;
   useEffect(() => {
     if (!queue.length) return;
     setApplications((current) => {
       let changed = false;
       const next = current.map((item) => {
-        const sent = queue.find((q) => q.application === item.id && q.state === 'envoyé');
+        const sent = queue.find(
+          (q) =>
+            q.application === item.id &&
+            ['envoyé', 'accepté SMTP', 'confirmé web', 'confirmé manuellement'].includes(q.state),
+        );
         if (!sent || item.sentAt || item.status !== 'ready') return item;
         changed = true;
         return { ...item, status: 'sent' as const, sentAt: new Date(sent.updated).toISOString() };
@@ -662,7 +645,7 @@ function App() {
   type Contact = { email: string; apply: string; closed: boolean; auto?: boolean; failed?: boolean };
   const [contacts, setContacts] = useState<Record<string, Contact>>({});
   const [webBusy, setWebBusy] = useState('');
-  const [webInfo, setWebInfo] = useState<Record<string, string>>({});
+
   const links = JSON.stringify([
     ...new Set(
       applications
@@ -716,8 +699,20 @@ function App() {
     queue.find(
       (q) =>
         q.application === a.id &&
-        q.mode === 'smtp' &&
-        ['attente', 'en cours', 'incertain', 'envoyé'].includes(q.state),
+        q.mode !== 'simulation' &&
+        [
+          'attente',
+          'prêt',
+          'préparation',
+          'envoi engagé',
+          'prérempli',
+          'intervention',
+          'incertain',
+          'accepté SMTP',
+          'confirmé web',
+          'confirmé manuellement',
+          'envoyé',
+        ].includes(q.state),
     );
   const ready = (a: Application) =>
     !pendingMail(a) &&
@@ -728,13 +723,11 @@ function App() {
   const byMail = (a: Application) => ready(a) && validEmail(a.email);
   const mailTargets = selectedApplications.filter(byMail);
   const sites = selectedApplications.filter((a) => ready(a) && !validEmail(a.email) && siteUrl(a));
-  const webController = useRef<AbortController | null>(null);
-  const [progress, setProgress] = useState('');
   const [autoBatch, setAutoBatch] = useState(false);
   const webTargets = sites.filter((a) => posting(a.offerUrl));
   const authorized = webTargets.filter((a) => contacts[a.offerUrl]?.auto);
   async function startBatch(targets: Application[], automatic: boolean) {
-    if (webController.current || !targets.length) return;
+    if (webBusy || !targets.length) return;
     if (!cvFile || !profile.name.trim() || !validEmail(profile.email)) {
       setNotice({ type: 'error', text: 'Vérifie ton nom, ton e-mail et ton CV avant de commencer.' });
       return;
@@ -762,77 +755,44 @@ function App() {
       )
     )
       return;
-    const control = new AbortController();
-    webController.current = control;
-    let completed = 0;
+    setWebBusy(chosen[0].id);
     try {
-      for (const a of chosen) {
-        if (control.signal.aborted) break;
-        setProgress('Dossier ' + (completed + 1) + ' / ' + chosen.length + ' · ' + a.company);
-        await applyWeb(a, automatic && !!contacts[a.offerUrl]?.auto, control.signal);
-        if (!control.signal.aborted) completed++;
-      }
-    } finally {
-      webController.current = null;
-      setWebBusy('');
-      setProgress('');
-      setAutoBatch(false);
+      const revision = await session.save();
+      const result = await post('/api/queue', {
+        requestId: crypto.randomUUID(),
+        mode: 'web',
+        profile,
+        revision,
+        approved: true,
+        start: Date.now(),
+        digest: await fingerprint(cvFile),
+        items: chosen.map((a) => ({
+          id: a.id,
+          company: a.company,
+          kind: a.kind,
+          candidateName: profile.name,
+          url: a.offerUrl,
+          letter: a.letter,
+          auto: automatic && !!contacts[a.offerUrl]?.auto,
+        })),
+      });
+      setActiveApplication(null);
+      setView('sessions');
       setNotice({
         type: 'info',
-        text:
-          (control.signal.aborted ? 'Lot arrêté. ' : 'Traitement terminé. ') +
-          completed +
-          ' dossier(s) traité(s). Vérifie les résultats sous chaque entreprise.',
+        text: result.count + ' dossier(s) en attente. Consulte les motifs dans Sessions.',
       });
+    } catch (e) {
+      setNotice({ type: 'error', text: e instanceof Error ? e.message : 'Campagne impossible.' });
+    } finally {
+      setWebBusy('');
+      setAutoBatch(false);
     }
   }
-  async function applyWeb(a: Application, auto = false, signal?: AbortSignal) {
-    const info = contacts[a.offerUrl];
-    const link = info?.apply || siteUrl(a);
-    if (!link) return;
-    if (!posting(link) || !ready(a) || !cvFile || !profile.name.trim() || !profile.email) {
-      window.open(link, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    if (
-      !signal &&
-      !confirm(
-        (auto
-          ? 'Activer la soumission automatique pour cette candidature uniquement ?'
-          : 'Ouvrir Chrome et préremplir sans soumettre ?') +
-          '\n' +
-          a.company +
-          ' — ' +
-          a.position +
-          '\n' +
-          new URL(link).hostname +
-          '\nLe site pourra recevoir tes coordonnées, ton CV et ta lettre dès le préremplissage.',
-      )
-    )
-      return;
-    setWebBusy(a.id);
-    setWebInfo((c) => ({ ...c, [a.id]: 'Ouverture de Chrome…' }));
-    try {
-      const r = await fetch('/api/web', {
-        signal,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profile, letter: a.letter, url: link, approved: true, auto }),
-      });
-      if (!r.ok) throw Error();
-      const result = await r.json();
-      if (result.confirmed) updateApplication(a.id, { status: 'sent', sentAt: new Date().toISOString() });
-      setWebInfo((c) => ({ ...c, [a.id]: result.message }));
-    } catch {
-      setWebInfo((c) => ({
-        ...c,
-        [a.id]: signal?.aborted
-          ? 'Lot arrêté. Vérifie Chrome.'
-          : 'Ouverture assistée indisponible. Utilise le lien direct.',
-      }));
-    } finally {
-      if (!signal) setWebBusy('');
-    }
+  function applyWeb(a: Application, auto = false) {
+    if (posting(a.offerUrl) && ready(a)) return startBatch([a], auto);
+    const link = siteUrl(a);
+    if (link) window.open(link, '_blank', 'noopener,noreferrer');
   }
   function actions(a: Application, detail = false) {
     const link = siteUrl(a);
@@ -840,7 +800,12 @@ function App() {
     const assisted = ready(a) && posting(link) && cvFile && profile.name.trim() && profile.email;
     if (a.sentAt || ['sent', 'replied', 'rejected'].includes(a.status)) return null;
     const pending = pendingMail(a);
-    if (pending) return <small>E-mail · {pending.state}</small>;
+    if (pending)
+      return (
+        <small>
+          {pending.mode} · {pending.state} · Sessions
+        </small>
+      );
     if (info?.closed) return <small>Offre indisponible · vérifie le site</small>;
     return (
       <div className="send-actions">
@@ -868,34 +833,10 @@ function App() {
             Autoriser l’envoi automatique sur ce site
           </button>
         )}
-        {webInfo[a.id] && !webBusy && (
-          <button
-            className="button button-outline"
-            onClick={() => {
-              if (!confirm('As-tu bien reçu la confirmation de dépôt sur le site de ' + a.company + ' ?'))
-                return;
-              updateApplication(a.id, { status: 'sent', sentAt: new Date().toISOString() });
-              setSelectedIds((ids) => ids.filter((id) => id !== a.id));
-              if (detail) setActiveApplication(sites.find((i) => i.id !== a.id) ?? null);
-            }}
-          >
-            Confirmer le dépôt sur le site
-          </button>
-        )}
         {detail && link && (
           <a href={info?.apply || link} target="_blank" rel="noreferrer">
             Lien direct vers le site
           </a>
-        )}
-        {webInfo[a.id] && (
-          <small role="status">
-            {webInfo[a.id]}{' '}
-            {link && (
-              <a target="_blank" rel="noreferrer" href={info?.apply || link}>
-                Lien direct
-              </a>
-            )}
-          </small>
         )}
         {detail && link && !validEmail(a.email) && (
           <small>
@@ -912,23 +853,6 @@ function App() {
         {detail && a.detectedEmail === a.email && a.email && (
           <small>Adresse trouvée dans l’annonce · vérifie le destinataire.</small>
         )}
-        {detail && a.kind === 'offer' && validEmail(a.email) && (
-          <button
-            className="button button-outline"
-            onClick={() => {
-              setActiveApplication(null);
-              setFormApplication({
-                ...newApplication(),
-                kind: 'spontaneous',
-                company: a.company,
-                email: a.email,
-                website: a.website,
-              });
-            }}
-          >
-            Préparer une candidature spontanée par e-mail
-          </button>
-        )}
       </div>
     );
   }
@@ -939,11 +863,9 @@ function App() {
         ? 'Renseigne ton nom dans Mon profil.'
         : real && !config.smtpReady
           ? 'Configure la messagerie SMTP.'
-          : targets.length > 50
-            ? 'Sélectionne au maximum 50 e-mails.'
-            : !targets.length
-              ? 'Aucun dossier prêt avec une adresse de recrutement.'
-              : null;
+          : !targets.length
+            ? 'Aucun dossier prêt avec une adresse de recrutement.'
+            : null;
     if (problem || !cvFile) {
       setActiveApplication(null);
       setNotice({ type: 'error', text: problem || 'CV manquant.' });
@@ -954,7 +876,7 @@ function App() {
       !window.confirm(
         'Activer l’envoi SMTP automatique ' +
           (schedule || 'maintenant') +
-          ' avec le CV et les lettres relues ?\n' +
+          ' avec le CV et les lettres relues ? Je confirme que chaque destinataire accepte explicitement ce type de candidature et que les faits sont exacts.\n' +
           targets.map((i) => i.company + ' — ' + i.email).join('\n'),
       )
     )
@@ -970,6 +892,9 @@ function App() {
       const items = targets.map((t) => ({
         id: t.id,
         to: t.email.trim(),
+        kind: t.kind,
+        url: t.offerUrl,
+        validated: real,
         company: t.company,
         subject: t.emailSubject || makeEmailSubject(t),
         candidateName: profile.name,
@@ -991,6 +916,9 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           items,
+          profile,
+          revision: real ? await session.save() : undefined,
+          requestId: crypto.randomUUID(),
           digest,
           mode: real ? 'smtp' : 'simulation',
           approved: real,
@@ -1001,7 +929,11 @@ function App() {
       if (!response.ok) throw Error(data.error);
       setNotice({
         type: 'success',
-        text: data.count + ' en attente · ' + (items.length - data.count) + ' doublon(s) ignoré(s).',
+        text:
+          data.count +
+          ' en attente · ' +
+          (items.length - data.count) +
+          ' exclusion(s) · détails dans Sessions.',
       });
       if (real) setSelectedIds((ids) => ids.filter((id) => !targets.some((t) => t.id === id)));
     } catch (e) {
@@ -1111,6 +1043,16 @@ function App() {
             Mes candidatures<span className="nav-count">{applications.length}</span>
           </button>
           <button
+            className={view === 'sessions' ? 'nav-item active' : 'nav-item'}
+            onClick={() => {
+              setView('sessions');
+              setMobileNavOpen(false);
+            }}
+          >
+            <Icon name="file" />
+            Sessions
+          </button>
+          <button
             className={view === 'search' ? 'nav-item active' : 'nav-item'}
             onClick={() => {
               setView('search');
@@ -1180,15 +1122,17 @@ function App() {
             <span>Espace candidat</span>
             <i>/</i>
             <strong>
-              {view === 'search'
-                ? 'Recherche'
-                : view === 'overview'
-                  ? 'Vue d’ensemble'
-                  : view === 'applications'
-                    ? 'Mes candidatures'
-                    : view === 'profile'
-                      ? 'Mon profil'
-                      : 'Configuration'}
+              {view === 'sessions'
+                ? 'Sessions'
+                : view === 'search'
+                  ? 'Recherche'
+                  : view === 'overview'
+                    ? 'Vue d’ensemble'
+                    : view === 'applications'
+                      ? 'Mes candidatures'
+                      : view === 'profile'
+                        ? 'Mon profil'
+                        : 'Configuration'}
             </strong>
           </div>
           <div className="topbar-right">
@@ -1217,13 +1161,17 @@ function App() {
             </div>
           )}
 
-          {progress && (
-            <div className="batch-tools" role="status">
-              <strong>{progress}</strong>
-              <button className="button button-outline" onClick={() => webController.current?.abort()}>
-                Arrêter le lot web
-              </button>
-            </div>
+          {view === 'sessions' && (
+            <Sessions
+              session={session}
+              config={config}
+              cv={!!cvFile}
+              restore={(p, a) => {
+                saveProfile(p);
+                saveApplications(a);
+                location.reload();
+              }}
+            />
           )}
           {view === 'search' && (
             <Search
@@ -1500,34 +1448,9 @@ function App() {
                   <option value="offer">Réponse à une offre</option>
                 </select>
               </section>
-              <details className="panel discovery" open={queue.some((q) => q.state === 'attente')}>
-                <summary>Campagnes et historique · {queue.length}</summary>
-                <button
-                  className="button button-outline"
-                  onClick={async () => {
-                    try {
-                      const r = await fetch('/api/stop', { method: 'POST' });
-                      if (!r.ok) throw Error();
-                      setNotice({
-                        type: 'info',
-                        text: 'File arrêtée. Les transferts déjà commencés peuvent aboutir.',
-                      });
-                    } catch {
-                      setNotice({ type: 'error', text: 'Arrêt non confirmé. Vérifie le serveur.' });
-                    }
-                  }}
-                >
-                  Arrêter toutes les tâches en attente
-                </button>
-                {queue.map((q) => (
-                  <p key={q.id}>
-                    {applications.find((i) => i.id === q.application)?.company || 'Dossier supprimé'} ·{' '}
-                    {q.mode} · {q.state} ·{' '}
-                    {new Date(q.state === 'attente' ? q.due : q.updated).toLocaleString()} · {q.attempts}{' '}
-                    tentative(s)
-                  </p>
-                ))}
-              </details>
+              <button className="button button-soft" onClick={() => setView('sessions')}>
+                Voir les sessions ({queue.length})
+              </button>
               {selectedIds.length > 0 && (
                 <div className="bulk-toolbar">
                   <div>
@@ -1566,7 +1489,7 @@ function App() {
                         )}
                         <button
                           className="button button-primary"
-                          disabled={!!webBusy || !!progress || aiGenerating}
+                          disabled={!!webBusy || aiGenerating}
                           onClick={() => startBatch(webTargets, autoBatch)}
                         >
                           Enchaîner les sites ({webTargets.length})
