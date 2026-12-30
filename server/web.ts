@@ -1,3 +1,4 @@
+import { smartEntry, smartEntrySelector, smartForms, smartFailure } from './smart.js';
 import { allowed } from './access.js';
 export { allowed } from './access.js';
 import { remembered } from '../shared/answers.js';
@@ -22,7 +23,13 @@ type Packet = {
   live?: Tracker;
   resume?: boolean;
 };
-type Outcome = { reason: string; confirmed?: boolean; uncertain?: boolean; filled?: boolean };
+type Outcome = {
+  reason: string;
+  unavailable?: boolean;
+  confirmed?: boolean;
+  uncertain?: boolean;
+  filled?: boolean;
+};
 const challenge =
   'iframe[src*="captcha" i],[class*="captcha" i],[id*="captcha" i],[data-sitekey],input[type=password]';
 const selector = 'input:not([type=hidden],[type=button],[type=submit]),textarea,select';
@@ -44,15 +51,7 @@ export function sameReference(link: string, initial: string, uuid?: string) {
     const u = new URL(link),
       base = new URL(initial);
     if (u.origin !== base.origin || u.username || u.password) return false;
-    return (
-      posting(link)?.api === a.api ||
-      !!(
-        uuid &&
-        /^[a-f0-9-]{32,36}$/i.test(uuid) &&
-        base.hostname === 'jobs.smartrecruiters.com' &&
-        u.pathname === '/oneclick-ui/company/' + base.pathname.split('/')[1] + '/publication/' + uuid
-      )
-    );
+    return posting(link)?.api === a.api || smartForms(initial, uuid).includes(link);
   } catch {
     return false;
   }
@@ -371,14 +370,39 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
     if (signal?.aborted || !safe(page, p)) return halt('destination');
     if (await page.locator(challenge).count()) return halt('captcha');
     await page
-      .locator('form input:not([type=hidden]),form textarea,button:visible,a[href*="/apply"]')
+      .locator(
+        'form input:not([type=hidden]),form textarea,button:visible,a[href*="/apply"],' + smartEntrySelector,
+      )
       .first()
       .waitFor({ state: 'attached', timeout: 5500 })
       .catch(() => {});
     if (!safe(page, p)) return halt('destination');
-    await stable(page);
+    const smart = new URL(p.url).hostname === 'jobs.smartrecruiters.com';
+    try {
+      await stable(page);
+    } catch (e) {
+      if (smart && step === 0) return halt('smart_unavailable');
+      throw e;
+    }
+    if (!safe(page, p)) return halt('destination');
     if (await page.locator(challenge).count()) return halt('captcha');
     if (!(await inspect(page)).length) {
+      if (smart && step === 0 && posting(page.url())) {
+        const action = await smartEntry(
+          page,
+          p.url,
+          p.uuid,
+          (url) => !p.guard || allowed(url),
+          async () => !signal?.aborted && safe(page, p) && !(await page.locator(challenge).count()),
+          p.guard,
+          p.live,
+        );
+        if (action === 'opened') {
+          seen.add('start');
+          continue;
+        }
+        if (action) return halt(action);
+      }
       if (
         !(await page
           .locator('a,button')
@@ -391,6 +415,7 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
           .waitFor({ state: 'attached', timeout: 3500 })
           .catch(() => {});
         if ((await inspect(page)).length) continue;
+        if (smart && seen.has('start')) return halt('smart_form');
       }
       const start = page
         .locator('a,button')
@@ -488,12 +513,19 @@ let launch: ReturnType<typeof chromium.launch> | undefined;
 export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Outcome> {
   page.setDefaultTimeout(6000);
   const opened = p.live?.action('open');
-  const response = await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 18000 });
+  const smart = new URL(p.url).hostname === 'jobs.smartrecruiters.com';
+  const response = await page.goto(p.url, { waitUntil: 'domcontentloaded', timeout: 18000 }).catch((e) => {
+    if (!smart) throw e;
+    return null;
+  });
+  if (smart && !response?.ok()) return { unavailable: true, reason: smartFailure(response?.status()) };
   if (!response?.ok() || !safe(page, p))
     return { reason: response?.status() === 403 ? 'forbidden' : 'destination' };
   opened?.();
   const result = await advance(page, p);
   if ('message' in result) {
+    if (['smart_denied', 'smart_limit', 'smart_closed', 'smart_unavailable'].includes(result.reason))
+      return { unavailable: true, reason: result.reason };
     if (
       !p.resume ||
       !p.live ||
@@ -615,7 +647,7 @@ export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
       return route.fallback();
     });
     const result = await runPage(page, p, auto);
-    if (result.confirmed) await page.close().catch(() => {});
+    if (result.confirmed || result.unavailable) await page.close().catch(() => {});
     return result;
   } finally {
     if (p.live && !page.isClosed()) {

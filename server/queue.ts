@@ -7,7 +7,7 @@ import { posting, bpceId } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
 import { readBackup, profile as candidate } from '../src/lib/backup.js';
-import { capacity, heldWindows, installLive, track, type Tracker } from './live.js';
+import { capacity, heldWindows, isFormOpen, installLive, track, type Tracker } from './live.js';
 import { windowLimit } from '../shared/live.js';
 
 const day = 86400000;
@@ -601,6 +601,52 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
     const { id, action } = req.params;
     if (!['pause', 'resume', 'stop'].includes(action)) return void res.sendStatus(400);
     control(id, action);
+    res.sendStatus(204);
+  });
+  app.post('/api/tasks/clear-smart-openings', (req, res) => {
+    const data = z
+      .object({ verified: z.literal(true), ids: z.array(z.number().int().positive()).min(1).max(2000) })
+      .safeParse(req.body);
+    if (!data.success) return void res.sendStatus(400);
+    const cleared = transaction(() => {
+      const ids = new Set(data.data.ids);
+      const applications: Application[] = workspace()?.applications ?? [];
+      const ready = new Map(
+        applications.filter((a) => a.status === 'ready' && !a.sentAt).map((a) => [a.id, a.offerUrl]),
+      );
+      for (const id of ids) {
+        const t = task(id);
+        if (
+          !t ||
+          t.mode !== 'web' ||
+          t.state !== 'intervention' ||
+          t.reason !== 'ambiguous' ||
+          t.phase !== 'open' ||
+          t.exposed ||
+          t.committed ||
+          t.owner ||
+          isFormOpen(id)
+        )
+          return false;
+        const link = ready.get(t.application);
+        if (
+          !link ||
+          !posting(link) ||
+          new URL(link).hostname !== 'jobs.smartrecruiters.com' ||
+          JSON.parse(t.payload).url !== link
+        )
+          return false;
+      }
+      for (const id of ids) record(id, 'annulé', 'manual', 'review');
+      return true;
+    });
+    if (!cleared)
+      return void res
+        .status(409)
+        .json({
+          error:
+            'Ferme les anciens formulaires et vérifie les dossiers sélectionnés. Aucune tentative modifiée.',
+        });
     res.sendStatus(204);
   });
   app.post('/api/tasks/:id/resolve', (req, res) => {

@@ -6,6 +6,12 @@ Dans Sessions, vérifie la copie du profil et des dossiers. La première synchro
 
 Les tâches sont réservées deux minutes. Le serveur réexamine les baux échus à chaque tour. Les actions susceptibles de transmettre des données ont une intention persistante. Un résultat incertain impose une vérification auprès de l’entreprise. Ne libère le verrou qu’après avoir vérifié l’absence de dépôt et fermé le formulaire. Une ancienne tentative web peut avoir été effectuée hors campagne. Les indications « accepté SMTP », « confirmé web » et « confirmé manuellement » restent distinctes. Les événements du diagnostic excluent textes, URL et coordonnées. Les données de travail privées restent dans la base.
 
+## Ouvrir les formulaires SmartRecruiters
+
+Le contrôle préalable propose l’annonce et les adresses exactes du formulaire, avec et sans le paramètre d’entreprise `dcr_ci`. Les anciennes autorisations restent valides pour les seules adresses déjà acceptées. Valide les nouvelles adresses dans **Mes candidatures → Enchaîner les sites**. Les liens « Je suis intéressé(e) » répétés sur la même annonce sont suivis une seule fois si l’entreprise, l’identifiant de publication et la destination concordent.
+
+Un refus du portail avant la saisie (401 ou 403), une limitation (429) ou un formulaire retiré ne bloquent pas les dossiers suivants. Le suivi indique le motif et permet de consulter l’annonce. Si une ancienne tentative affiche « Plusieurs formulaires ou boutons possibles » à l’ouverture, vérifie d’abord si tu as déposé le dossier toi-même. Confirme séparément les dépôts effectués. Ferme les anciennes fenêtres. Dans **Sessions**, examine les postes proposés puis clique sur **Débloquer les dossiers sans dépôt** seulement si tu as vérifié leur absence de dépôt. Cette action conserve l’historique et demande une nouvelle validation dans **Mes candidatures** pour postuler.
+
 ## Suivi des formulaires
 
 1. Essaie **Voir la démo** dans Sessions. Les deux exemples tournent en boucle. Tu peux modifier la vitesse, mettre en pause et quitter sans lancer de tâche. Le direct reprend la priorité dès qu’un lot web démarre.

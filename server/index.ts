@@ -391,13 +391,15 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
       m.auto && !bpceId(m.url),
     );
     return {
-      state: result.confirmed
-        ? 'confirmé web'
-        : result.uncertain
-          ? 'incertain'
-          : result.filled
-            ? 'prérempli'
-            : 'intervention',
+      state: result.unavailable
+        ? 'erreur avant transmission'
+        : result.confirmed
+          ? 'confirmé web'
+          : result.uncertain
+            ? 'incertain'
+            : result.filled
+              ? 'prérempli'
+              : 'intervention',
       reason: result.confirmed ? '' : result.reason || 'review',
     };
   }
