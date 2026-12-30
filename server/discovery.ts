@@ -119,7 +119,7 @@ export function rank(rows: Offer[], f: Options, roles: string[] = [], excluded: 
     const group = fold([j.company, j.position, j.city].join('|'));
     const key =
       posting(j.offerUrl)?.api ||
-      (j.reference ? [j.source, j.board, j.reference].join('|') : j.offerUrl || group);
+      (j.reference ? [j.source, j.board, j.sourceId || j.reference].join('|') : j.offerUrl || group);
     const locations = [...new Set([j.city, ...(j.locations || [])].filter(Boolean))];
     const normalized = contractName(j);
     const km =

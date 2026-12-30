@@ -47,18 +47,16 @@ test('mobile, CSV local, aperçu, règle simulée et révocation', { timeout: 55
   };
   await navigate('Recherche');
   await page.getByText('Gérer les portails et importer des offres').click();
-  await page
-    .locator('input[accept=".csv,.eml"]')
-    .setInputFiles({
-      name: 'demo.csv',
-      mimeType: 'text/csv',
-      buffer: Buffer.from('entreprise;poste;ville;url\nDémonstration;Saisie;Paris;https://example.org/fake'),
-    });
+  await page.locator('input[accept=".csv,.eml"]').setInputFiles({
+    name: 'demo.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('entreprise;poste;ville;url\nDémonstration;Saisie;Paris;https://example.org/fake'),
+  });
   await page.getByText(/1 offre\(s\) ajoutée/).waitFor();
   await page.locator('.start-search').click();
   await page.getByLabel('Sélectionner tous les résultats filtrés').check();
   await page.getByRole('button', { name: 'Aperçu (1)' }).click();
-  await page.getByRole('button', { name: /Ajouter 1 brouillons/ }).waitFor();
+  await page.getByRole('button', { name: /Ajouter 1 brouillon/ }).waitFor();
   await page.getByText('Enregistrer et planifier cette recherche').click();
   assert.equal(await page.getByRole('combobox', { name: /Mode/ }).inputValue(), 'simulation');
   await page.getByRole('button', { name: 'Enregistrer la recherche', exact: true }).click();

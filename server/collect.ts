@@ -18,6 +18,7 @@ export type Offer = {
   source: Source;
   board: string;
   reference: string;
+  sourceId?: string;
   offerUrl: string;
   published?: string;
   deadline?: string;
@@ -118,9 +119,21 @@ async function collect(key: string, { source, board }: Board, custom: boolean, r
     cycle,
   );
   const write = db.prepare('insert or replace into listings values(?,?,?,?,?)');
+  const existing = db.prepare('select data from listings where key=? and ref=? and cycle=?');
   function commit(rows: Offer[], finished: boolean) {
     transaction(() => {
-      for (const r of rows) write.run(key, r.reference || r.offerUrl, JSON.stringify(r), Date.now(), cycle);
+      for (const r of rows) {
+        const ref = r.sourceId || r.reference || r.offerUrl;
+        if (r.source === 'bpce') {
+          const previous = existing.get(key, ref, cycle);
+          if (previous) {
+            const old = JSON.parse(String(previous.data)) as Offer;
+            r.locations = [...new Set([...(old.locations || []), ...(r.locations || [])])];
+            r.city = r.locations.join(' / ');
+          }
+        }
+        write.run(key, ref, JSON.stringify(r), Date.now(), cycle);
+      }
       db.prepare('update syncs set cursor=?,updated=?,state=?,total=?,signature=? where key=?').run(
         offset,
         Date.now(),
@@ -136,9 +149,9 @@ async function collect(key: string, { source, board }: Board, custom: boolean, r
     if (source === 'region' || source === 'bpce' || source === 'csp') {
       let rows: Offer[] = [];
       for await (const row of publicFeed(source)) {
-        rows.push(row);
         total = ++offset;
-        if (rows.length >= 400) {
+        if (!row.expired) rows.push(row);
+        if (rows.length >= 400 || offset % 5000 === 0) {
           commit(rows, false);
           rows = [];
         }

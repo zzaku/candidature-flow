@@ -266,6 +266,7 @@ function App() {
   const [showImport, setShowImport] = useState(false);
   const [csvText, setCsvText] = useState('');
   const [query, setQuery] = useState('');
+  const [visibleRows, showRows] = useState(100);
   const [filter, setFilter] = useState('all');
   const [notice, setNotice] = useState<Notice>(null);
   const [config, setConfig] = useState<AppConfig>({ aiReady: false, smtpReady: false });
@@ -1014,7 +1015,7 @@ function App() {
   }
 
   function toggleAllVisible(): void {
-    const visibleIds = filteredApplications.map((item) => item.id);
+    const visibleIds = filteredApplications.slice(0, visibleRows).map((item) => item.id);
     const allSelected = visibleIds.every((id) => selectedIds.includes(id));
     setSelectedIds((current) =>
       allSelected
@@ -1233,22 +1234,29 @@ function App() {
               aiReady={config.aiReady}
               profile={profile}
               items={applications}
-              add={(job) =>
-                setApplications((current) => [
-                  {
+              add={(jobs) => {
+                const next: Application[] = [
+                  ...jobs.map((job) => ({
                     ...newApplication(),
                     company: job.company,
                     position: job.position,
-                    kind: 'offer',
+                    kind: 'offer' as const,
                     manual: job.manual,
                     reference: job.reference,
                     deadline: job.deadline,
                     offerUrl: job.offerUrl,
                     description: job.description.slice(0, 7000),
-                  },
-                  ...current,
-                ])
-              }
+                  })),
+                  ...applications,
+                ];
+                try {
+                  saveApplications(next);
+                } catch {
+                  return false;
+                }
+                setApplications(next);
+                return true;
+              }}
             />
           )}
           {view === 'overview' && (
@@ -1592,7 +1600,9 @@ function App() {
                             type="checkbox"
                             checked={
                               filteredApplications.length > 0 &&
-                              filteredApplications.every((item) => selectedIds.includes(item.id))
+                              filteredApplications
+                                .slice(0, visibleRows)
+                                .every((item) => selectedIds.includes(item.id))
                             }
                             onChange={toggleAllVisible}
                           />
@@ -1605,7 +1615,7 @@ function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredApplications.map((item) => (
+                      {filteredApplications.slice(0, visibleRows).map((item) => (
                         <tr key={item.id}>
                           <td>
                             <input
@@ -1660,6 +1670,11 @@ function App() {
                 </div>
                 <div className="table-footer">
                   <span>{filteredApplications.length} résultat(s)</span>
+                  {filteredApplications.length > visibleRows && (
+                    <button className="button button-soft" onClick={() => showRows((n) => n + 100)}>
+                      Voir 100 dossiers de plus
+                    </button>
+                  )}
                   <span>Les données restent enregistrées dans ce navigateur.</span>
                 </div>
               </section>

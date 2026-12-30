@@ -57,7 +57,7 @@ export function Search({
 }: {
   save: () => Promise<string>;
   profile: CandidateProfile;
-  add: (job: Job) => void;
+  add: (jobs: Job[]) => boolean;
   items: Application[];
   cvPanel: ReactNode;
   prepare: (rows: Employer[]) => void;
@@ -82,6 +82,8 @@ export function Search({
     weights: { role: 45, skills: 20, distance: 15, contract: 10, fresh: 10 },
   });
   const [geo, setGeo] = useState({ lat: '', lon: '', radius: '' });
+  const [previewCount, setPreviewCount] = useState(40),
+    [amount, setAmount] = useState(100);
   const [selected, select] = useState(false),
     [omitted, omit] = useState<string[]>([]),
     [preview, setPreview] = useState<Job[]>([]);
@@ -666,9 +668,11 @@ export function Search({
                         const r = await fetch('/api/snapshot/' + result.snapshot);
                         if (!r.ok) throw Error();
                         const jobs: Job[] = await r.json();
-                        const chosen = jobs.filter(
-                          (j) => !omitted.includes(j.key) && !items.some((a) => a.offerUrl === j.offerUrl),
-                        );
+                        const skip = new Set(omitted),
+                          known = new Set(items.map((a) => a.offerUrl));
+                        const chosen = jobs.filter((j) => !skip.has(j.key) && !known.has(j.offerUrl));
+                        setAmount(Math.min(100, chosen.length));
+                        setPreviewCount(40);
                         setPreview(chosen);
                         if (!chosen.length) setNotice('Aucun nouveau dossier.');
                       } catch {
@@ -684,22 +688,45 @@ export function Search({
             {preview.length > 0 && (
               <div>
                 <div style={{ maxHeight: 240, overflow: 'auto' }}>
-                  {preview.map((j) => (
+                  {preview.slice(0, previewCount).map((j) => (
                     <p key={j.key}>
                       {j.company} · {j.position} · {j.reference}
                     </p>
                   ))}
                 </div>
+                <div className="session-actions">
+                  {previewCount < preview.length && (
+                    <button className="button button-outline" onClick={() => setPreviewCount((n) => n + 40)}>
+                      Afficher la suite de l’aperçu
+                    </button>
+                  )}
+                  <label>
+                    Nombre à ajouter parmi les {preview.length} nouveaux résultats, dans l’ordre du classement
+                    <input
+                      type="number"
+                      min={1}
+                      max={preview.length}
+                      value={amount}
+                      onChange={(e) => setAmount(+e.target.value)}
+                    />
+                  </label>
+                </div>
                 <button
                   className="button button-primary"
+                  disabled={amount < 1 || amount > preview.length || !Number.isInteger(amount)}
                   onClick={() => {
-                    preview.forEach(add);
-                    select(false);
-                    setPreview([]);
+                    if (!add(preview.slice(0, amount))) {
+                      setNotice('Espace navigateur insuffisant. Diminue le nombre de brouillons à ajouter.');
+                      return;
+                    }
+                    const rest = preview.slice(amount);
+                    select(!!rest.length);
+                    setPreview(rest);
+                    setAmount(Math.min(amount, rest.length));
                     setNotice('Dossiers ajoutés à Mes candidatures. Aucune transmission.');
                   }}
                 >
-                  Ajouter {preview.length} brouillons au suivi
+                  Ajouter {amount} {amount === 1 ? 'brouillon' : 'brouillons'} au suivi
                 </button>
               </div>
             )}
@@ -754,7 +781,10 @@ export function Search({
             <button
               className="button button-primary"
               disabled={items.some((i) => i.offerUrl === j.offerUrl)}
-              onClick={() => add(j)}
+              onClick={() => {
+                if (!add([j]))
+                  setNotice('Espace navigateur insuffisant. Vérifie la sauvegarde dans Sessions.');
+              }}
             >
               {items.some((i) => i.offerUrl === j.offerUrl) ? 'Déjà ajouté' : 'Ajouter au suivi'}
             </button>

@@ -33,3 +33,15 @@ Contrôle des invitations publiques et de leur périmètre le 29 décembre 2026.
 - [Gelin](https://gelin.fr/rejoignez-nous/) accepte aussi l’envoi direct par courriel.
 
 Le rayon est calculé à vol d’oiseau uniquement avec deux paires de coordonnées. Les données absentes sont signalées. Les poids sont des points, pas des probabilités. Les références différentes de même titre sont signalées pour comparaison. La référence du portail prime pour empêcher un doublon entre canaux. Un rapprochement par titre seul ne prouve pas une identité.
+
+## Vérification en lecture seule sur les fichiers complets
+
+Comptage du 29 décembre 2026 dans une base de recette distincte. Ces totaux décrivent les exports consultés et varient avec les publications.
+
+| Export | Lignes normalisées | Fiches conservées après filtrage des échéances et déduplication |
+|---|---:|---:|
+| Région | 131 | 131 identifiants de poste pour 130 références affichées |
+| BPCE | 1 773 | 1 485 couples référence et lien, dont 60 avec plusieurs lieux |
+| Choisir le service public | 330 820 | 22 860 fiches toutes signalées comme archives |
+
+Un numéro de référence BPCE peut couvrir plusieurs liens de candidature. Le registre conserve ces destinations distinctes et réunit les communes d’une même destination. La lecture CSV est bornée en octets, en durée et en taille d’enregistrement. Une ligne conservée ne prouve pas qu’un portail accepte encore des candidatures. Les archives restent hors des règles d’envoi. L’aperçu permet de choisir le nombre de brouillons à importer et vérifie que le navigateur peut les enregistrer.

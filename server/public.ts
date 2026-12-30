@@ -72,8 +72,21 @@ export function normalize(source: PublicSource | 'local', r: Record<string, stri
   ).slice(0, 16000);
   const link =
     cleanLink(r['URL candidature']) || cleanLink(r["Visualisation de l'offre"]) || cleanLink(r.url);
+  // A published reference is not necessarily a unique vacancy key.
+  const sourceId =
+    source === 'region' && r.id
+      ? plain(r.id)
+      : source === 'bpce' && link
+        ? hash(reference + '|' + link)
+        : reference;
   const offerUrl =
-    link || (source === 'local' ? '' : datasets[source][2] + '#' + encodeURIComponent(reference));
+    link ||
+    (source === 'local'
+      ? ''
+      : datasets[source][2] +
+        '#' +
+        encodeURIComponent(reference) +
+        (source === 'region' && r.id ? '-' + encodeURIComponent(sourceId) : ''));
   if (!offerUrl || !reference || !position) return;
   const expired =
     /clos|ferm[eé]|pourvu/i.test(r['Statut du poste'] || '') ||
@@ -85,6 +98,8 @@ export function normalize(source: PublicSource | 'local', r: Record<string, stri
     contract,
     description,
     reference,
+    sourceId,
+    locations: city ? [city] : [],
     source,
     board: source,
     offerUrl,
@@ -112,6 +127,11 @@ export async function* csvRows(stream: Readable, source: PublicSource | 'local',
     }),
   );
   stream.on('error', (e) => parser.destroy(e));
+  let bytes = 0;
+  stream.on('data', (chunk) => {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 320 * 1024 * 1024) stream.destroy(Error('limit'));
+  });
   let count = 0;
   try {
     for await (const r of parser) {
@@ -120,7 +140,6 @@ export async function* csvRows(stream: Readable, source: PublicSource | 'local',
         count++;
         yield row;
       }
-      if (count > 85000) throw Error('limit');
     }
     if (!count) throw Error('schema');
   } finally {
