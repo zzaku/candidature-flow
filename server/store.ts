@@ -50,6 +50,13 @@ const migrations = [
  INSERT INTO tasks(campaign,identity,mode,state,reason,phase,updated,committed) SELECT 'v1',url,'web','incertain','legacy_web','migration',created,1 FROM web_attempts;
  INSERT INTO history(job,state,phase,reason,at) SELECT id,state,phase,reason,updated FROM tasks;
  UPDATE queue SET state='suspendu' WHERE state IN ('en cours','attente');`,
+  `CREATE TABLE boards(source TEXT,board TEXT,enabled INTEGER NOT NULL,PRIMARY KEY(source,board));
+ CREATE TABLE syncs(key TEXT PRIMARY KEY,cursor INTEGER DEFAULT 0,updated INTEGER,state TEXT,error TEXT,retry INTEGER,total INTEGER,signature TEXT,cycle TEXT);
+ CREATE TABLE listings(key TEXT,ref TEXT,data TEXT,seen INTEGER,cycle TEXT,PRIMARY KEY(key,ref));
+ CREATE INDEX listing_cycle ON listings(key,cycle);
+ CREATE TABLE snapshots(id TEXT PRIMARY KEY,created INTEGER,data TEXT);
+ CREATE TABLE details(url TEXT PRIMARY KEY,state TEXT,due INTEGER,data TEXT,tries INTEGER DEFAULT 0);
+ INSERT INTO boards VALUES ('lever','blablacar',1),('lever','vestiairecollective',1),('greenhouse','deliveroo',1),('greenhouse','datadog',1),('smart','Eurofins',1),('smart','VeoliaEnvironnementSA',1),('smart','AccorHotel',1),('smart','KIABI',1),('smart','METROMAKRO',1),('smart','SopraSteria1',1);`,
 ];
 const version = () => Number(db.prepare('pragma user_version').get()?.user_version);
 if (version() > migrations.length) throw Error('Base plus récente que le serveur');

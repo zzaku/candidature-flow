@@ -1,11 +1,11 @@
-import { lookup } from './contact.js';
+import { enrich, scheduleDetails } from './details.js';
+import { db } from './store.js';
 import { publicListings } from './discovery.js';
-import { recruitmentEmail, validEmail } from '../shared/contact.js';
+import { recruitmentEmail, validEmail, refused } from '../shared/contact.js';
 import { matchesCity, matchesZone } from '../shared/geo.js';
 import { z } from 'zod';
 
-// Adresses fonctionnelles explicitement ouvertes aux candidatures spontanées.
-// Contrôle des pages employeur le 7 décembre 2026. Ne pas réutiliser une adresse d'offre isolée.
+// Employer pages reviewed on 2026-12-29. Restrictions are specific to each address.
 const directory = [
   [
     'Hôpital Avicenne – AP-HP',
@@ -19,7 +19,7 @@ const directory = [
     'Paris',
     'recrutement.lrb@aphp.fr',
     'https://hopital-lariboisiere.aphp.fr/recrutement',
-    'Hôpital, services administratifs et logistique. Préciser le service souhaité.',
+    'Hôpital, services administratifs et logistique. Joindre le CV et préciser le service souhaité.',
   ],
   [
     'Centre hospitalier des Quatre Villes',
@@ -33,7 +33,7 @@ const directory = [
     'Île-de-France',
     'candidature-spontanee@lecnam.net',
     'https://presentation.cnam.fr/le-cnam-recrute/offres-d-emplois-1160964.kjsp',
-    'Enseignement supérieur, administration et gestion. Préciser le domaine recherché en région parisienne.',
+    'Enseignement supérieur, administration et gestion. Région parisienne, CV et lettre, préciser le domaine ou le poste dans l’objet.',
   ],
   [
     'Fondation OPEJ',
@@ -89,6 +89,7 @@ export function spontaneous(f: z.infer<typeof criteria>, entries = directory) {
 
 const invitation = /candidatures? spontan[eé]es?|unsolicited applications?|open applications?/i;
 export function invitedEmail(text: string) {
+  if (refused(text)) return '';
   const candidates = new Set<string>();
   for (const match of text.matchAll(new RegExp(invitation, 'gi'))) {
     const start = match.index;
@@ -108,24 +109,23 @@ export async function searchEmployers(f: z.infer<typeof criteria>) {
   const rows = await publicListings();
   const extra: typeof directory = [];
   const targeted = rows.filter((r) => matchesZone(r.city, f.zone) && matchesCity(r.city, f.city));
-  const openings = targeted.filter((r) => invitation.test(r.position)).slice(0, 8);
-  const addresses = await Promise.allSettled(openings.map((r) => lookup(r.offerUrl)));
-  for (const r of targeted) {
-    const detail = addresses[openings.indexOf(r)];
-    if (detail?.status === 'fulfilled' && detail.value.closed) continue;
-    const email =
-      invitedEmail(r.position + ' ' + r.description) ||
-      (detail?.status === 'fulfilled' ? detail.value.email : '');
+  const openings = targeted.filter((r) => invitation.test(r.position + ' ' + r.description));
+  scheduleDetails(openings);
+  for (const r of enrich(openings)) {
+    const email = invitedEmail(r.position + ' ' + r.description);
     if (!email) continue;
     extra.push({
       company: r.company,
       email,
       city: r.city,
       website: r.offerUrl,
-      description:
-        'Candidature spontanée acceptée par e-mail. Domaine indiqué sur le portail : ' +
-        r.position.slice(0, 130),
+      description: 'Invitation explicite · ' + r.position.slice(0, 130),
     });
   }
-  return spontaneous(f, [...directory, ...extra]);
+  return {
+    rows: spontaneous(f, [...directory, ...extra]),
+    employers: new Set(targeted.map((j) => j.company)).size,
+    invitations: openings.length + directory.length,
+    pending: db.prepare("select count(*) n from details where state<>'ok'").get()?.n,
+  };
 }

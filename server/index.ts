@@ -1,11 +1,15 @@
 import 'dotenv/config';
+import { installEmployers } from './employers.js';
+import { installRegistry, collectBoard } from './collect.js';
+import { fetchDetail } from './details.js';
+import { snapshot } from './discovery.js';
 import { refused } from '../shared/contact.js';
 import { criteria, searchEmployers } from './spontaneous.js';
 import { allowed, openWeb, focus } from './web.js';
 import { lookup } from './contact.js';
 import { discover, preferences } from './discovery.js';
 import { installQueue } from './queue.js';
-import { filters, sources, search } from './jobs.js';
+import { filters } from './jobs.js';
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -224,26 +228,36 @@ app.post('/api/discover', async (req, res, next) => {
   }
 });
 
-app.get('/api/jobs', async (req, res) => {
-  const parsed = filters.safeParse(req.query);
-  if (!parsed.success) {
-    res.sendStatus(400);
-    return;
-  }
-  const f = parsed.data;
+installRegistry(app);
+installEmployers(app);
+let syncing = false;
+setInterval(async () => {
+  if (syncing) return;
+  syncing = true;
   try {
-    const response = await fetch(sources[f.source](f.board), {
-      redirect: 'error',
-      signal: AbortSignal.timeout(12000),
-    });
-    if (!response.ok) throw Error();
-    const data = await response.json();
-    res.json(search(data.jobs ?? data.content ?? data, f));
+    await fetchDetail();
+  } finally {
+    syncing = false;
+  }
+}, 2500).unref();
+app.get('/api/snapshot/:id', (req, res) => {
+  try {
+    res.json(snapshot(req.params.id).jobs);
   } catch {
-    res.sendStatus(502);
+    res.status(410).json({ error: 'Recherche expirée' });
   }
 });
-
+app.get('/api/jobs', async (req, res) => {
+  const f = filters.parse(req.query);
+  const { rows, status } = await collectBoard(f, true);
+  const filtered = rows.filter(
+    (j) =>
+      [j.position, j.description].join(' ').toLowerCase().includes(f.q.toLowerCase()) &&
+      j.city.toLowerCase().includes(f.city.toLowerCase()) &&
+      j.contract.toLowerCase().includes(f.contract.toLowerCase()),
+  );
+  res.json({ total: filtered.length, jobs: filtered.slice((f.page - 1) * 10, f.page * 10), status });
+});
 app.post('/api/advice', async (req, res) => {
   try {
     if (req.body.cv === true) {

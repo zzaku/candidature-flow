@@ -135,6 +135,8 @@ function eligible(
     (a.position && !fold(m.letter).includes(fold(a.position)))
   )
     return 'letter_review';
+  if (a.manual) return 'unverified';
+  if (a.deadline && Date.parse(a.deadline) <= Date.now()) return 'expired';
   if (mode === 'web') return posting(m.url) ? '' : 'unknown_site';
   if (
     blocked(a) ||
@@ -209,6 +211,7 @@ export function enqueue(batch: Batch) {
               ...m,
               profile,
               snapshot: freeze(a),
+              deadline: a?.deadline ? Date.parse(a.deadline) : undefined,
               proof: a
                 ? {
                     type: a.detectedEmail === m.to ? 'détectée et validée' : 'saisie validée',
@@ -529,12 +532,10 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
       const result = enqueue(b);
       res.json(b.requestId ? result : { count: result.count });
     } catch (e) {
-      res
-        .status(409)
-        .json({
-          error: 'CV, profil ou sélection modifiés. Vérifie puis valide à nouveau.',
-          code: e instanceof Error && e.message === 'cv_changed' ? 'cv_changed' : 'approval_changed',
-        });
+      res.status(409).json({
+        error: 'CV, profil ou sélection modifiés. Vérifie puis valide à nouveau.',
+        code: e instanceof Error && e.message === 'cv_changed' ? 'cv_changed' : 'approval_changed',
+      });
     }
   });
   const tick = worker(dispatch);

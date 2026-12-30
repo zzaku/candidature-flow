@@ -4,7 +4,7 @@ import net from 'node:net';
 import { chromium } from 'playwright-core';
 process.env.DOTENV_CONFIG_PATH = '/dev/null';
 for (const key of Object.keys(process.env))
-  if (/^(SMTP_|MAIL_|ANTHROPIC_|AUTHORIZED_|AI_|FRANCE_TRAVAIL)/.test(key)) delete process.env[key];
+  if (/^(SMTP_|MAIL_|ANTHROPIC_|AUTHORIZED_|AI_|FRANCE_TRAVAIL|LBB_)/.test(key)) delete process.env[key];
 if (!process.env.FLOW_TEST_CHILD || (process.env.NODE_TEST_CONTEXT && process.argv[1]?.endsWith('.test.mjs')))
   process.env.FLOW_DATA = mkdtempSync(tmpdir() + '/flow-offline-');
 process.env.FLOW_TEST_CHILD = '1';
