@@ -350,7 +350,7 @@ app.post('/api/generate-letter', async (req, res) => {
   }
 });
 
-installQueue(app, async (m, cv, simulate, guard, web) => {
+installQueue(app, async (m, cv, simulate, guard, web, live) => {
   const { to, subject, body, letter, company, candidateName } = m;
   const fail = (code: string): never => {
     throw Object.assign(Error(), { code });
@@ -369,7 +369,7 @@ installQueue(app, async (m, cv, simulate, guard, web) => {
   if (info?.closed) fail('CLOSED');
   if (web) {
     const result = await openWeb(
-      { uuid: info?.uuid, url: m.url, profile: m.profile, letter, cv, cover: letterPdf, guard },
+      { uuid: info?.uuid, url: m.url, profile: m.profile, letter, cv, cover: letterPdf, guard, live },
       m.auto,
     );
     return {
@@ -380,7 +380,7 @@ installQueue(app, async (m, cv, simulate, guard, web) => {
           : result.filled
             ? 'prérempli'
             : 'intervention',
-      reason: result.reason || 'review',
+      reason: result.confirmed ? '' : result.reason || 'review',
     };
   }
   if (

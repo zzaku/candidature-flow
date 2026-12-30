@@ -6,6 +6,8 @@ import { posting } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
 import { readBackup, profile as candidate } from '../src/lib/backup.js';
+import { heldWindows, installLive, track, type Tracker } from './live.js';
+import { windowLimit } from '../shared/live.js';
 
 const day = 86400000;
 function setting(name: string, initial: number, max: number) {
@@ -53,6 +55,7 @@ const input = z.object({
   profile: z.unknown().optional(),
   requestId: z.string().uuid().optional(),
   cooldown: z.number().int().min(1).max(3650).optional(),
+  parallelism: z.number().int().min(1).max(3).default(1),
 });
 type Batch = z.input<typeof input>;
 type Row = {
@@ -173,14 +176,9 @@ export function enqueue(batch: Batch) {
       (current?.applications ?? []).map((a: Application) => [a.id, a]),
     );
     const version = documentVersion('profile', JSON.stringify(profile || {}));
-    db.prepare('insert into campaigns values(?,?,?,?,?,?)').run(
-      id,
-      'active',
-      now,
-      b.digest,
-      version,
-      b.start + 30 * day,
-    );
+    db.prepare(
+      'insert into campaigns(id,state,started,digest,profile,expires,parallelism) values(?,?,?,?,?,?,?)',
+    ).run(id, 'active', now, b.digest, version, b.start + 30 * day, b.parallelism);
     const excluded: string[] = [];
     let count = 0;
     for (const [index, item] of b.items.entries()) {
@@ -347,11 +345,21 @@ function reserve() {
         record(Number(r.id), 'attente', 'quota', 'smtp');
       }
     }
+    // Reserve inside the same transaction as the lease. Only one web batch
+    // at a time, plus one independent serial lane for SMTP and simulations.
+    const running = db.prepare('select mode,campaign from tasks where owner is not null').all();
+    const web = running.filter((t) => t.mode === 'web');
+    const batch = web[0]?.campaign ?? null;
+    const windows = web.length + heldWindows() < windowLimit;
     const found = db
       .prepare(
-        `select t.id from tasks t join campaigns c on c.id=t.campaign where c.state='active' and t.state='attente' and t.owner is null and t.due<=? order by t.due,t.id limit 1`,
+        `select t.id from tasks t join campaigns c on c.id=t.campaign
+         where c.state='active' and t.state='attente' and t.owner is null and t.due<=?
+         and ((t.mode='web' and ? and c.parallelism>? and (? is null or t.campaign=?))
+              or (t.mode<>'web' and ?))
+         order by t.due,t.id limit 1`,
       )
-      .get(now);
+      .get(now, +windows, web.length, batch, batch, +(running.length === web.length));
     if (!found) return;
     const owner = randomUUID(),
       id = Number(found.id);
@@ -365,12 +373,22 @@ type Guard = (phase: string) => void;
 type Outcome = { state: string; reason: string } | void;
 class Halt extends Error {}
 export function worker(
-  dispatch: (m: Message, cv: Buffer, simulate: boolean, guard: Guard, web: boolean) => Promise<Outcome>,
+  dispatch: (
+    m: Message,
+    cv: Buffer,
+    simulate: boolean,
+    guard: Guard,
+    web: boolean,
+    live?: Tracker,
+  ) => Promise<Outcome>,
 ) {
-  return async () => {
+  return () => {
     const row = reserve();
-    if (!row) return;
+    if (row) return execute(row);
+  };
+  async function execute(row: Row) {
     const id = row.id,
+      live = row.mode === 'web' ? track(id) : undefined,
       m: Message = JSON.parse(row.payload);
     function guard(phase: string) {
       transaction(() => {
@@ -411,7 +429,7 @@ export function worker(
     }
     try {
       guard('ready');
-      const result = await dispatch(m, cv()!.pdf, row.mode === 'simulation', guard, row.mode === 'web');
+      const result = await dispatch(m, cv()!.pdf, row.mode === 'simulation', guard, row.mode === 'web', live);
       transaction(() => {
         const t = task(id);
         if (t.owner !== row.owner) return;
@@ -470,12 +488,18 @@ export function worker(
         }
         record(id, e instanceof Halt ? 'intervention' : 'erreur avant transmission', reason, t.phase);
       });
+    } finally {
+      if (live) {
+        const final = task(id);
+        live.finish(final.state, final.reason);
+      }
     }
-  };
+  }
 }
 const fields =
   't.id,t.application,t.campaign,t.mode,t.due,t.state,t.reason,t.phase,t.attempts,t.updated,t.company,t.exposed,c.state as status';
 export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0]) {
+  installLive(app);
   app.get('/api/workspace', (_, res) => res.json(workspace()));
   app.post('/api/workspace', (req, res) => {
     try {
@@ -577,16 +601,16 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
     }
   });
   const tick = worker(dispatch);
-  let busy = false;
-  setInterval(async () => {
-    if (busy) return;
-    busy = true;
+  const unavailable = () => console.error('Worker indisponible');
+  setInterval(() => {
     try {
-      await tick();
+      for (let i = 0; i < 4; i++) {
+        const work = tick();
+        if (!work) break;
+        void work.catch(unavailable);
+      }
     } catch {
-      console.error('Worker indisponible');
-    } finally {
-      busy = false;
+      unavailable();
     }
   }, 750).unref();
 }

@@ -63,6 +63,8 @@ const migrations = [
  CREATE TABLE ready(seq INTEGER PRIMARY KEY AUTOINCREMENT,draft INTEGER UNIQUE REFERENCES drafts(id));
  CREATE INDEX draft_state ON drafts(state,id);
  CREATE INDEX due_rule ON rules(enabled,due);`,
+  `ALTER TABLE campaigns ADD COLUMN parallelism INTEGER NOT NULL DEFAULT 1 CHECK(parallelism BETWEEN 1 AND 3);
+ CREATE INDEX active_tasks ON tasks(mode,campaign) WHERE owner IS NOT NULL;`,
 ];
 const version = () => Number(db.prepare('pragma user_version').get()?.user_version);
 if (version() > migrations.length) throw Error('Base plus récente que le serveur');
