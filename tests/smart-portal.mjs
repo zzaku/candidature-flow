@@ -5,7 +5,7 @@ const uuid = (id) => 'aaaaaaaa-aaaa-4444-aaaa-000000000' + id;
 const endpoint = (id) => org + '/oneclick-ui/company/Example/publication/' + uuid(id) + '?dcr_ci=Example';
 globalThis.fetch = async (input) => {
   const id = String(input).match(
-    /^https:\/\/api\.smartrecruiters\.com\/v1\/companies\/Example\/postings\/(50[1-4])$/,
+    /^https:\/\/api\.smartrecruiters\.com\/v1\/companies\/Example\/postings\/(50[1-5])$/,
   )?.[1];
   if (!id) throw Error('offline');
   return Response.json({ id, uuid: uuid(id), name: 'Poste' });

@@ -38,6 +38,8 @@ const reasons: Record<string, string> = {
   temporary: 'Erreur temporaire',
   config: 'Configuration incomplète',
   connection: 'Connexion impossible',
+  chrome_lost:
+    'Extension déconnectée. Garde CandidatureFlow ouvert dans Chrome. Vérifie ton dossier avant de réessayer.',
   smart_denied: 'SmartRecruiters refuse l’accès au formulaire (403 ou 401). Aucun dossier transmis.',
   smart_limit: 'SmartRecruiters limite les accès (429). Aucun dossier transmis.',
   smart_unavailable: 'Formulaire SmartRecruiters inaccessible avant toute saisie. Vérifie l’annonce.',

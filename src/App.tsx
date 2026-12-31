@@ -5,7 +5,14 @@ import { Versions } from './Versions';
 import { letterIssue } from '../shared/review';
 import { identity } from '../shared/identity';
 import { validEmail, recruitmentEmail, siteUrl } from '../shared/contact';
-import { AnswerBook, Permissions, SiteReview, type Review } from './Review';
+import {
+  AnswerBook,
+  Permissions,
+  SiteReview,
+  type Review,
+  useChromeClient,
+  type ChromeBatch,
+} from './Review';
 import type { Choices } from '../shared/bpce';
 import { posting, bpceId, bpceForm } from '../shared/posting';
 import { combine, display, fields, keys, type FieldKey } from './lib/profile';
@@ -264,6 +271,7 @@ function Icon({ name }: { name: string }) {
 }
 
 function App() {
+  const chromeClient = useChromeClient();
   const [view, setView] = useState<View>('overview');
   const [profile, setProfile] = useState<CandidateProfile>(loadProfile);
   const [applications, setApplications] = useState<Application[]>(loadApplications);
@@ -787,7 +795,10 @@ function App() {
   const webTargets = sites;
   const filteredSites = filteredApplications.filter(siteReady).slice(0, 2000);
   const authorized = webTargets.filter((a) => !a.manual && !bpceId(a.offerUrl) && contacts[a.offerUrl]?.auto);
-  const requiresReview = webTargets.some((a) => bpceId(a.offerUrl));
+  const needsSiteReview = (a: Application) =>
+    !!bpceId(a.offerUrl) ||
+    (!!chromeClient && posting(a.offerUrl)?.api.startsWith('https://api.smartrecruiters.com/'));
+  const requiresReview = webTargets.some(needsSiteReview);
   useEffect(() => setAutoBatch(false), [selectedIds]);
   async function checkSites(targets: Application[], automatic = false) {
     if (webBusy || !targets.length) return;
@@ -799,7 +810,7 @@ function App() {
       if (
         data.missing.length ||
         data.results.some((r) => !r.eligible || r.urls.length) ||
-        targets.some((a) => a.manual || bpceId(a.offerUrl))
+        targets.some((a) => a.manual || needsSiteReview(a))
       ) {
         setActiveApplication(null);
         setReview({ ...data, targets, revision });
@@ -824,6 +835,7 @@ function App() {
     targets: Application[],
     automated: string[],
     bpce?: { requestId: string; choices: Choices },
+    chrome?: ChromeBatch,
   ) {
     const automatic = new Set(automated);
     if (!targets.length) return;
@@ -841,6 +853,7 @@ function App() {
           a.position +
           ' · ' +
           new URL(a.offerUrl).hostname +
+          (chrome?.targets.has(a.id) ? ' · mon Chrome' : '') +
           (automatic.has(a.id) ? ' (envoi automatique)' : ' (validation finale manuelle)'),
       )
       .join('\n');
@@ -851,8 +864,8 @@ function App() {
           ' dossier(s), jusqu’à ' +
           parallel +
           ' à la fois ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
-          (resume
-            ? 'En cas de blocage, le préremplissage pourra reprendre une fois sur la nouvelle étape pendant 60 secondes.\n'
+          (resume && chosen.some((a) => !chrome?.targets.has(a.id))
+            ? 'Dans les sessions isolées, en cas de blocage, le préremplissage pourra reprendre une fois sur la nouvelle étape pendant 60 secondes.\n'
             : '') +
           (bpce
             ? 'BPCE · ' +
@@ -884,8 +897,11 @@ function App() {
           candidateName: profile.name,
           url: a.offerUrl,
           letter: a.letter,
-          resume,
+          resume: resume && !chrome?.targets.has(a.id),
           auto: automatic.has(a.id),
+          chrome: chrome?.targets.has(a.id)
+            ? { client: chrome.client, target: chrome.targets.get(a.id) }
+            : undefined,
           bpce: automatic.has(a.id) && bpceForm(a.offerUrl) ? bpce?.choices : undefined,
         })),
       });
@@ -956,7 +972,7 @@ function App() {
             Ajouter un contact
           </button>
         )}
-        {detail && assisted && !bpceId(a.offerUrl) && info?.auto && (
+        {detail && assisted && !needsSiteReview(a) && info?.auto && (
           <button className="button button-primary" disabled={!!webBusy} onClick={() => applyWeb(a, true)}>
             Autoriser l’envoi automatique sur ce site
           </button>
@@ -1701,6 +1717,7 @@ function App() {
                             onChange={(e) => enableResume(e.target.checked)}
                           />
                           Reprendre la saisie après mon intervention (60 s)
+                          {chromeClient ? ' · sessions isolées' : ''}
                         </label>
                         {!requiresReview && authorized.length > 0 && (
                           <label>
@@ -2136,16 +2153,26 @@ function App() {
                     <span className="setting-icon setting-browser">
                       <Icon name="external" />
                     </span>
-                    <span className="connection-tag tag-ok">Extension incluse</span>
+                    <span className={`connection-tag ${chromeClient ? 'tag-ok' : 'tag-off'}`} role="status">
+                      {chromeClient ? 'Extension connectée' : 'Extension à connecter'}
+                    </span>
                   </div>
                   <h3>Assistant de formulaire Chrome</h3>
                   <p>
-                    Préremplit les champs courants sur les sites carrière. Il ne clique jamais sur « Envoyer »
-                    : la validation finale reste humaine.
+                    Dans « Enchaîner les sites », choisis ton Chrome pour les formulaires SmartRecruiters
+                    compatibles. Le préremplissage utilise le CV et la lettre du lot. L’envoi automatique
+                    demande une autorisation distincte.
                   </p>
                   <div className="setting-hint">
-                    Dossier : <code>extension/</code> — charge-le via les extensions Chrome en mode
-                    développeur.
+                    {chromeClient ? (
+                      'Garde cet onglet ouvert pendant le traitement. Le bouton de préremplissage manuel de l’extension reste disponible sur les autres sites.'
+                    ) : (
+                      <>
+                        Dans <code>chrome://extensions</code>, active le mode développeur. Charge le dossier{' '}
+                        <code>extension/</code> du projet ou actualise l’extension existante. Vérifie les
+                        accès demandés puis recharge cette page dans le même profil Chrome.
+                      </>
+                    )}
                   </div>
                 </section>
                 <section className="panel setting-card">

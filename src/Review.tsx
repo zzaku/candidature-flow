@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { post } from './Sessions';
 import { answerNames, type Answers } from '../shared/answers';
 import type { Application } from './types';
@@ -7,7 +7,23 @@ import type { Choices, Preview } from '../shared/bpce';
 import { siteUrl } from '../shared/contact';
 import './upgrade.css';
 
-export type Check = { id: string; auto: boolean; eligible: boolean; urls: string[]; reason: string };
+function listenForChrome(refresh: () => void) {
+  window.addEventListener('flowChrome', refresh);
+  return () => window.removeEventListener('flowChrome', refresh);
+}
+export function useChromeClient() {
+  return useSyncExternalStore(listenForChrome, () => document.documentElement.dataset.flowChrome);
+}
+
+export type ChromeBatch = { client: string; targets: Map<string, string> };
+export type Check = {
+  chromeTarget?: string;
+  id: string;
+  auto: boolean;
+  eligible: boolean;
+  urls: string[];
+  reason: string;
+};
 export type Review = { results: Check[]; missing: string[]; targets: Application[]; revision: string };
 export function SiteReview({
   review,
@@ -22,6 +38,7 @@ export function SiteReview({
     rows: Application[],
     automated: string[],
     bpce?: { requestId: string; choices: Choices },
+    chrome?: ChromeBatch,
   ) => Promise<void>;
   mark: (id: string) => void;
   changed: () => void;
@@ -45,6 +62,11 @@ export function SiteReview({
   const selected = rows.filter((r) => r.eligible && !omit.includes(r.id));
   const urls = [...new Set(selected.flatMap((r) => r.urls))];
   const platforms = selected.filter((r) => r.auto && bpceForm(r.a.offerUrl));
+  const smart = selected.filter((r) => r.chromeTarget);
+  const client = useChromeClient();
+  const [personal, setPersonal] = useState<string>();
+  const disconnected = !!personal && client !== personal;
+
   const [preview, show] = useState<Preview>();
   const [title, setTitle] = useState<Choices['title'] | ''>('');
   const [accepted, accept] = useState(false);
@@ -91,10 +113,15 @@ export function SiteReview({
         await post('/api/permissions', { urls, enable: true, confirmed: true });
         changed();
       }
+      if (personal && (disconnected || personal !== document.documentElement.dataset.flowChrome))
+        throw Error('Connexion à Chrome interrompue. Vérifie le lot à nouveau.');
       await launch(
         selected.map((r) => r.a),
         automatic ? selected.filter((r) => r.auto).map((r) => r.id) : [],
         approval,
+        personal && client && smart.length
+          ? { client, targets: new Map(smart.map((r) => [r.id, r.chromeTarget!])) }
+          : undefined,
       );
       close();
     } catch (e) {
@@ -209,6 +236,56 @@ export function SiteReview({
               </article>
             ))}
           </div>
+          {!!smart.length && (
+            <section className="chrome-choice">
+              <h3>
+                SmartRecruiters · {smart.length} {smart.length === 1 ? 'offre' : 'offres'}
+              </h3>
+              {client ? (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={client === personal}
+                      disabled={busy}
+                      onChange={(e) => setPersonal(e.target.checked ? client : undefined)}
+                    />
+                    Utiliser mon Chrome habituel avec l’extension
+                  </label>
+                  <p>
+                    {personal === client
+                      ? 'Garde cet onglet ouvert. Chaque formulaire s’ouvrira dans un nouvel onglet de ce profil Chrome. Vérifie le compte connecté.'
+                      : 'Par défaut, chaque formulaire s’ouvre dans une session Chrome isolée.'}
+                  </p>
+                </>
+              ) : (
+                <details>
+                  <summary>Utiliser mon Chrome habituel · extension non connectée</summary>
+                  <p>
+                    Dans Chrome, ouvre <code>chrome://extensions</code>. Active le mode développeur, puis
+                    charge le dossier <code>extension</code> du projet ou actualise l’extension existante.
+                    Vérifie les accès demandés et recharge cette page.
+                  </p>
+                </details>
+              )}
+              {disconnected && (
+                <p role="alert">
+                  La connexion à Chrome a changé. Reconnecte l’extension et confirme ton choix ou{' '}
+                  <button
+                    type="button"
+                    className="button button-outline"
+                    onClick={() => setPersonal(undefined)}
+                  >
+                    Utiliser une session isolée
+                  </button>
+                </p>
+              )}
+              <small>
+                Un refus d’accès arrête uniquement le dossier concerné. Sans autorisation d’envoi, tu gardes
+                le dernier clic.
+              </small>
+            </section>
+          )}
           {selected.some((r) => r.auto) && (
             <label className="inline-check">
               <input
@@ -302,7 +379,13 @@ export function SiteReview({
             </button>
             <button
               className="button button-primary"
-              disabled={busy || !selected.length || !!review.missing.length || (needChoices && !approval)}
+              disabled={
+                busy ||
+                disconnected ||
+                !selected.length ||
+                !!review.missing.length ||
+                (needChoices && !approval)
+              }
               onClick={run}
             >
               {urls.length ? 'Autoriser et continuer' : 'Continuer'} ({selected.length})

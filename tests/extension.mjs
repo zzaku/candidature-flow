@@ -1,0 +1,218 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { PDFDocument } from 'pdf-lib';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { db } from '../server/store.ts';
+import { defaultProfile } from '../src/data.ts';
+import { mkdtemp, cp, rm, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const prefix = 'https://jobs.smartrecruiters.com/Example/';
+test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80000 }, async (t) => {
+  const url = 'http://127.0.0.1:19164';
+  const child = spawn(
+    process.execPath,
+    ['--import', './tests/smart-portal.mjs', '--import', 'tsx', 'server/index.ts'],
+    { env: { ...process.env, PORT: '19164' }, stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) {
+      child.kill();
+      await once(child, 'exit');
+    }
+  });
+  await Promise.race([
+    once(child.stdout, 'data'),
+    once(child, 'exit').then(() => {
+      throw Error('serveur');
+    }),
+  ]);
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const data = new FormData();
+  data.append('cv', new Blob([await pdf.save()], { type: 'application/pdf' }), 'CV.pdf');
+  assert.equal(
+    (await fetch(url + '/api/cv', { method: 'POST', headers: { origin: url }, body: data })).status,
+    204,
+  );
+  const profile = { ...defaultProfile, name: 'Camille Test', email: 'camille@example.org' };
+  const applications = ['501', '502', '503', '504', '505'].map((id) => ({
+    id: crypto.randomUUID(),
+    company: 'Example',
+    position: 'Poste ' + id,
+    letter: 'Poste ' + id + ' pour Example',
+    kind: 'offer',
+    email: '',
+    description: '',
+    emailSubject: '',
+    contactName: '',
+    notes: '',
+    website: '',
+    createdAt: '',
+    status: 'ready',
+    offerUrl: prefix + id,
+  }));
+  const post = (path, payload) =>
+    fetch(url + path, {
+      method: 'POST',
+      headers: { origin: url, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  const response = await post('/api/workspace', { profile, applications });
+  assert.equal(response.status, 200);
+  const { revision } = await response.json();
+
+  const scratch = await mkdtemp(join(tmpdir(), 'flow-extension-'));
+  const ext = join(scratch, 'extension');
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await rm(scratch, { recursive: true, force: true });
+  });
+  await cp('extension', ext, { recursive: true });
+  // Limit this copy to the test server, never the active application.
+  for (const f of ['manifest.json', 'worker.js', 'bridge.js']) {
+    const path = join(ext, f);
+    await writeFile(
+      path,
+      (await readFile(path, 'utf8')).replaceAll('5173', '19164').replaceAll('8787', '19164'),
+    );
+  }
+  browser = await chromium.launchPersistentContext(join(scratch, 'profile'), {
+    channel: 'chromium',
+    headless: true,
+    args: [
+      '--disable-extensions-except=' + ext,
+      '--load-extension=' + ext,
+      '--disable-background-networking',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
+      '--proxy-server=http://127.0.0.1:1',
+      '--proxy-bypass-list=localhost;127.0.0.1',
+    ],
+  });
+
+  const visited = [],
+    sent = [];
+  const fields = '<input name="prenom"><input name="nom"><input name="email">';
+  const files = '<input type="file" name="resume"><textarea name="coverLetter"></textarea>';
+  const submit = '<button type="submit">Envoyer ma candidature</button>';
+  await browser.route('**/*', async (r) => {
+    const req = r.request();
+    if (req.url().startsWith(url + '/')) return r.continue();
+    const parts =
+      /^https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\/company\/Example\/publication\/aaaaaaaa-aaaa-4444-aaaa-000000000(50[1-5])\?dcr_ci=Example$/.exec(
+        req.url(),
+      );
+    if (!parts) return r.abort();
+    const id = parts[1],
+      html = (body) =>
+        r.fulfill({ contentType: 'text/html; charset=utf-8', body: '<meta charset="utf-8">' + body });
+    if (req.method() === 'POST') {
+      sent.push(id);
+      const raw = req.postDataBuffer()?.toString() || '';
+      if (!raw.includes('CV.pdf') || !raw.includes('Example')) return r.abort();
+      return html('<h1>Merci pour votre candidature</h1>');
+    }
+    visited.push(id);
+    if (id === '501') return r.fulfill({ status: 403, body: 'Accès refusé' });
+    if (id === '503')
+      return html(
+        '<form method="post">' +
+          fields +
+          files +
+          '<input type="checkbox" required name="consent">' +
+          submit +
+          '</form>',
+      );
+    if (id === '504') return html('<div data-sitekey="test">Sécurité</div>');
+    return html(
+      '<form method="post">' +
+        fields +
+        '<button type="button">Continuer</button></form><script>document.querySelector("button").onclick=()=>{const f=document.forms[0];if(f.prenom.value==="Camille"&&f.nom.value==="Test"&&f.email.value==="camille@example.org")f.innerHTML=' +
+        JSON.stringify(files + submit) +
+        '}</script>',
+    );
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(18000);
+  await page.addInitScript(
+    ({ profile, applications, revision }) => {
+      for (const [k, v] of Object.entries({ profile, applications }))
+        localStorage.setItem('candidature-flow.' + k + '.v1', JSON.stringify(v));
+      localStorage.setItem('flow.revision', revision);
+    },
+    { profile, applications, revision },
+  );
+
+  await page.goto(url);
+  await page.waitForFunction(() => document.documentElement.dataset.flowChrome);
+  await page
+    .getByRole('button', { name: /Configuration/ })
+    .first()
+    .click();
+  await page.getByText('Extension connectée', { exact: true }).waitFor();
+  page.on('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: /Mes candidatures/ }).click();
+  await page.locator('thead input').check();
+  const last = page.locator('tbody tr').filter({ hasText: 'Poste 505' }).locator('input[type=checkbox]');
+  await last.uncheck();
+  await page.getByText('Enchaîner les sites (4)').click();
+  const dialog = page.locator('dialog.review');
+  const personal = dialog.getByRole('checkbox', { name: /Chrome habituel/ });
+  assert.equal(await personal.isChecked(), false);
+  await personal.check();
+  await dialog.getByRole('checkbox', { name: /Envoyer automatiquement/ }).check();
+  await dialog.getByRole('button', { name: /Autoriser et continuer/ }).click();
+  await page.getByRole('heading', { name: 'Sessions' }).waitFor();
+  for (let i = 0; i < 200; i++) {
+    const n = db
+      .prepare(
+        "select count(*) n from tasks where state in ('erreur avant transmission','confirmé web','incertain','intervention','exclu','prérempli')",
+      )
+      .get().n;
+    if (n === 4) break;
+    await delay(150);
+  }
+  const rows = db.prepare('select state,reason,committed,attempts from tasks order by id').all();
+  assert.deepEqual(
+    rows.map((r) => [r.state, r.reason, r.committed, r.attempts]),
+    [
+      ['erreur avant transmission', 'smart_denied', 0, 1],
+      ['confirmé web', '', 1, 1],
+      ['intervention', 'validation', 0, 1],
+      ['intervention', 'captcha', 0, 1],
+    ],
+  );
+  assert.deepEqual(visited.sort(), ['501', '502', '503', '504']);
+  assert.deepEqual(sent, ['502']);
+  const manual = browser.pages().find((p) => p.url().includes('503?'));
+  assert.equal(await manual.locator('[name=consent]').isChecked(), false);
+  assert.equal(await manual.locator('[name=email]').inputValue(), 'camille@example.org');
+  // A second batch requires a fresh choice, with no automatic submission by default.
+  await page.getByRole('button', { name: /Mes candidatures/ }).click();
+  await page.locator('thead input').check();
+  await page.locator('thead input').uncheck();
+  await last.check();
+  await page.getByText('Enchaîner les sites (1)').click();
+  await personal.waitFor();
+  assert.equal(await personal.isChecked(), false);
+  await personal.check();
+  assert.equal(await dialog.getByRole('checkbox', { name: /Envoyer automatiquement/ }).isChecked(), false);
+  await dialog.getByRole('button', { name: /Autoriser et continuer/ }).click();
+  for (let i = 0; i < 130; i++) {
+    if (db.prepare("select id from tasks where state='prérempli'").get()) break;
+    await delay(150);
+  }
+  const job = db.prepare('select id,state,committed from tasks order by id desc limit 1').get();
+  assert.equal(job.state, 'prérempli');
+  assert.equal(job.committed, 0);
+  const draft = browser.pages().find((p) => p.url().includes('505?'));
+  assert.equal(await draft.locator('[type=file]').evaluate((el) => el.files[0]?.name), 'CV.pdf');
+  assert.equal(await draft.locator('textarea').inputValue(), 'Poste 505 pour Example');
+  assert.equal((await post('/api/form/' + job.id, {})).status, 204);
+  assert.deepEqual(sent, ['502']);
+});

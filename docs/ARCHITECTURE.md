@@ -28,7 +28,11 @@ GET /api/live diffuse des instantanés locaux par Server-Sent Events. Le navigat
 
 ## Navigateur et extension
 
-Le serveur Playwright ouvre un contexte neuf. Le parcours vérifie l’origine et la référence, l’autorisation des URL et la présence des pièces. Une confirmation automatique nécessite une nouvelle réponse POST réussie sur la référence autorisée et un signal visible du portail. L’extension MV3 conserve activeTab, scripting et storage. Elle partage extension/fields.js et reste manuelle. Aucune protection de site ni demande de consentement n’est contournée.
+Le serveur Playwright ouvre un contexte neuf. Le parcours vérifie l’origine et la référence, l’autorisation des URL et la présence des pièces. Une confirmation automatique nécessite une nouvelle réponse POST réussie sur la référence autorisée et un signal visible du portail. L’extension MV3 partage `extension/fields.js` avec le moteur isolé. Le préremplissage ponctuel par le bouton de l’extension reste manuel.
+
+Pour un lot SmartRecruiters, le script isolé de l’application locale ouvre un flux SSE sur `/api/chrome/events`. La sélection explicite lie l’onglet local et les destinations vérifiées au lot. Le serveur recoupe de nouveau la publication avec l’API avant de lancer chaque dossier. Le service worker crée un onglet par formulaire, limite les injections au document de la publication et vérifie l’adresse avant chaque action. La permission webRequest sert à observer les statuts HTTP sur jobs.smartrecruiters.com. L’extension ne modifie pas les requêtes et ne lit ni leur corps ni les cookies.
+
+Le serveur vérifie l’origine, la connexion, le ticket éphémère, l’ordre des opérations et l’adresse exacte sur `/api/chrome/step`. Chaque opération sensible repasse par les contrôles de la file, notamment la révision du dossier, le profil et l’empreinte du CV. La pièce demandée passe en mémoire jusqu’au document cible. Les gestes de suivi excluent le texte et les valeurs. Le dernier clic exige une autorisation distincte et les pièces vérifiées. Après le début de l’envoi, une déconnexion ou une preuve incomplète produit un état incertain. Aucun repli automatique sur un autre navigateur en cas de refus. Les demandes de consentement et contrôles de sécurité restent manuels.
 
 ## Schéma v8 et contrôles
 

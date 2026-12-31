@@ -3,6 +3,7 @@ import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
 import { db, documentVersion, hash, transaction, workspace, sync } from './store.js';
 import { verifiedBPCE } from './bpce.js';
+import { chromeSelection, connected } from './chrome.js';
 import { bpceChoices } from '../shared/bpce.js';
 import { reviewed } from './bpceNotices.js';
 import { allowed } from './access.js';
@@ -41,6 +42,7 @@ const message = z.object({
   resume: z.boolean().default(false),
   auto: z.boolean().default(false),
   bpce: bpceChoices.optional(),
+  chrome: chromeSelection.optional(),
   followup: z.number().int().positive().optional(),
   validated: z.boolean().default(false),
   channel: z.enum(['smtp', 'web']).optional(),
@@ -171,6 +173,17 @@ function eligible(
     (a.position && !fold(m.letter).includes(fold(a.position)))
   )
     return 'letter_review';
+  if (m.chrome) {
+    if (
+      mode !== 'web' ||
+      !posting(m.url) ||
+      new URL(m.url).hostname !== 'jobs.smartrecruiters.com' ||
+      !allowed(m.url) ||
+      !allowed(m.chrome.target)
+    )
+      return 'destination';
+    if (!connected(m.chrome.client)) return 'chrome_lost';
+  }
   if (bpceId(m.url)) {
     const ad = verifiedBPCE(m.url, a.reference);
     const actual = bpceForm(m.url);
@@ -475,6 +488,10 @@ export function worker(
             freeze(current.applications.find((a: Application) => a.id === m.id)) !== m.snapshot
           )
             throw new Halt('approval_changed');
+        }
+        if (t.mode === 'web' && m.chrome) {
+          if (!allowed(m.url) || !allowed(m.chrome.target)) throw new Halt('destination');
+          if (phase === 'submit' && (!m.auto || t.committed)) throw new Halt('approval_changed');
         }
         if (t.mode === 'web' && bpceId(m.url)) {
           const form = bpceForm(m.url);

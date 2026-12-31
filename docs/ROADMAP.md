@@ -16,6 +16,10 @@ La recette utilise Node 24, Chrome, SQLite temporaire, une horloge contrôlée e
 
 La recette vérifie deux parcours Chrome interceptés au même moment, le changement d’étape, les positions des champs, le masquage des valeurs, la reconnexion et la relecture sans nouvelle tentative. La démo est contrôlée sur ordinateur et à 375 pixels. Les tests de la file couvrent trois réservations simultanées, le blocage à quatre fenêtres, la reprise, la pause, le changement de CV en cours de lot et la conservation des campagnes v4 après migration.
 
+## Extension et profil Chrome habituel
+
+La recette `npm run test:extension` charge l’extension MV3 dans un profil temporaire avec des requêtes interceptées. Elle vérifie la connexion de l’interface, le choix explicite du navigateur, un refus 403 suivi d’un formulaire fictif en deux étapes avec CV et réception confirmée, un consentement laissé vide et un CAPTCHA. La recette serveur couvre les adresses, la révocation, l’ordre des actions, le CV et la perte de connexion après le clic. La disponibilité du portail et la structure des formulaires dans le compte du candidat restent à vérifier lors de ses démarches.
+
 ## Recherche et suivi
 
 La recette Chrome vérifie sept lettres BPCE prêtes, les autorisations exactes, l’annulation sans lancement et la révocation. Elle vérifie aussi la sélection sur deux pages à 375 pixels, le compteur après ajout, le zoom, le panier CSV de l’extension et la reprise de saisie après une étape manuelle. Les tests de suivi utilisent des messages fictifs et une horloge contrôlée pour vérifier le blocage des relances après réponse. Le contrôle de format des liens BPCE ne constitue pas un essai du formulaire de chaque employeur.

@@ -16,4 +16,6 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - run: node_modules/.bin/playwright-core install chromium --no-shell
+      - run: npm run test:extension
       - run: npm audit --audit-level=high
