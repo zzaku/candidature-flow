@@ -1,3 +1,4 @@
+import { oneClick } from './oneClick.js';
 import { smartEntry, smartEntrySelector, smartForms, smartFailure } from './smart.js';
 import { allowed } from './access.js';
 export { allowed } from './access.js';
@@ -399,6 +400,12 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
     }
     if (!safe(page, p)) return halt('destination');
     if (await page.locator(challenge).count()) return halt('captcha');
+    if (
+      smart &&
+      smartForms(p.url, p.uuid).includes(page.url()) &&
+      (await page.locator('oc-oneclick-form').count())
+    )
+      return halt('smart_component');
     if (!(await inspect(page)).length) {
       if (smart && step === 0 && posting(page.url())) {
         const action = await smartEntry(
@@ -429,6 +436,11 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
           .catch(() => {});
         if ((await inspect(page)).length) continue;
         if (smart && seen.has('start')) {
+          if (
+            smartForms(p.url, p.uuid).includes(page.url()) &&
+            (await page.locator('oc-oneclick-form').count())
+          )
+            return halt('smart_component');
           // A blank app shell with no controls can follow a script/network failure.
           if (
             p.fallback &&
@@ -577,6 +589,8 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
   }
   const result = await advance(page, p);
   if ('message' in result) {
+    if (result.reason === 'smart_component' && smartForms(p.url, p.uuid).includes(page.url()))
+      return oneClick(page, p, () => safe(page, p), auto);
     if (
       ['smart_denied', 'smart_limit', 'smart_closed', 'smart_unavailable', 'smart_connection'].includes(
         result.reason,
@@ -702,6 +716,16 @@ export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
   try {
     p.guard('open');
     let blocked = false;
+    let refused = '';
+    if (p.uuid && new URL(p.url).hostname === 'jobs.smartrecruiters.com')
+      page.on('response', (r) => {
+        if (
+          ['xhr', 'fetch'].includes(r.request().resourceType()) &&
+          new URL(r.url()).origin === new URL(p.url).origin &&
+          [401, 403, 429].includes(r.status())
+        )
+          refused = smartFailure(r.status());
+      });
     await page.context().route('**/*', (route) => {
       const req = route.request();
       if (req.isNavigationRequest() && (!sameReference(req.url(), p.url, p.uuid) || !allowed(req.url()))) {
@@ -711,6 +735,8 @@ export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
       return route.fallback();
     });
     const result = await runPage(page, p, auto);
+    if (refused && result.unavailable && ['smart_connection', 'smart_unavailable'].includes(result.reason))
+      result.reason = refused;
     if (blocked && result.reason === 'smart_connection') {
       await page.close().catch(() => {});
       return { reason: 'smart_destination', unavailable: true };

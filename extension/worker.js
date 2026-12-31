@@ -34,7 +34,15 @@ chrome.webRequest.onBeforeRequest.addListener((r) => {
 }, requests);
 chrome.webRequest.onCompleted.addListener((r) => {
   const job = sessions.get(r.tabId);
-  if (!job || job.changed || r.url !== job.target) return;
+  if (!job || job.changed) return;
+  if (
+    !job.submitting &&
+    r.type === 'xmlhttprequest' &&
+    r.initiator === host &&
+    [401, 403, 429].includes(r.statusCode)
+  )
+    job.refused = r.statusCode === 429 ? 'smart_limit' : 'smart_denied';
+  if (r.url !== job.target) return;
   if (!job.submitting && r.type === 'main_frame' && r.method === 'GET') job.loaded = r.statusCode;
   if (
     job.submitting &&
@@ -120,6 +128,7 @@ chrome.runtime.onConnect.addListener((port) => {
       if (disconnected) return;
       job.id = tab.id;
       sessions.set(job.id, job);
+      job.available = ack.available;
       result = await run(job, ask, release);
     } catch {
       result = { reason: job.submitting ? 'confirmation' : 'chrome_lost', held: !!job.id };
@@ -169,7 +178,7 @@ async function run(job, ask, release) {
   if (!(await ready())) return fail('destination');
   const [{ documentId }] = await chrome.scripting.executeScript({
     target: { tabId: job.id },
-    files: ['fields.js', 'form.js'],
+    files: ['fields.js', 'oneclick.js', 'form.js'],
   });
   if (!documentId) return fail('destination');
   release();
@@ -177,8 +186,8 @@ async function run(job, ask, release) {
     if (!(await ready())) throw Error();
     const [frame] = await chrome.scripting.executeScript({
       target: { tabId: job.id, documentIds: [documentId] },
-      func: (url, command, packet) => globalThis.flowForm(url, command, packet),
-      args: [job.target, command, packet],
+      func: (url, command, packet, available) => globalThis.flowForm(url, command, packet, available),
+      args: [job.target, command, packet, job.available],
     });
     if (!frame.result) throw Error();
     return frame.result;
@@ -191,6 +200,7 @@ async function run(job, ask, release) {
       await delay(175);
       continue;
     }
+    if (op.reason === 'smart_unavailable' && !count) return { reason: job.refused || op.reason };
     if (op.reason) return fail(op.reason);
     if (op.action === 'submit' && !job.auto) return fail('review');
     if (!(await ready())) return fail('destination');

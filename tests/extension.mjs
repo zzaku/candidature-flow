@@ -1,3 +1,4 @@
+import { component } from './oneclick-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -45,7 +46,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     email: 'camille@example.org',
     answers: { postal: '75000' },
   };
-  const applications = ['501', '502', '503', '504', '505', '506'].map((id) => ({
+  const applications = ['501', '502', '503', '504', '505', '506', '507'].map((id) => ({
     id: crypto.randomUUID(),
     company: 'Example',
     position: 'Poste ' + id,
@@ -67,9 +68,34 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
       headers: { origin: url, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-  const response = await post('/api/workspace', { profile, applications });
+  // The server received the last addition before this profile was reopened.
+  const prior = applications.slice(1);
+  const old = await post('/api/workspace', { profile, applications: prior });
+  const { revision: oldRevision } = await old.json();
+  const response = await post('/api/workspace', { profile, applications, base: oldRevision });
   assert.equal(response.status, 200);
-  const { revision } = await response.json();
+  assert.equal(
+    (await post('/api/workspace', { profile, applications: prior, base: oldRevision })).status,
+    409,
+  );
+  assert.equal(
+    (
+      await post('/api/workspace', {
+        profile,
+        applications: prior.slice(1),
+        base: oldRevision,
+        acceptAdditions: true,
+      })
+    ).status,
+    409,
+  );
+  const combined = await post('/api/workspace', {
+    profile,
+    applications: prior,
+    base: oldRevision,
+    acceptAdditions: true,
+  });
+  assert.deepEqual((await combined.json()).additions, [applications[0]]);
 
   const scratch = await mkdtemp(join(tmpdir(), 'flow-extension-'));
   const ext = join(scratch, 'extension');
@@ -110,7 +136,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     const req = r.request();
     if (req.url().startsWith('chrome-extension://') || req.url().startsWith(url + '/')) return r.continue();
     const parts =
-      /^https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\/company\/Example\/publication\/aaaaaaaa-aaaa-4444-aaaa-000000000(50[1-5])\?dcr_ci=Example$/.exec(
+      /^https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\/company\/Example\/publication\/aaaaaaaa-aaaa-4444-aaaa-000000000(50[1-57])\?dcr_ci=Example$/.exec(
         req.url(),
       );
     if (!parts) return r.abort();
@@ -124,6 +150,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
       return html('<h1>Merci pour votre candidature</h1>');
     }
     visited.push(id);
+    if (id === '507') return html(component());
     if (id === '501') return r.fulfill({ status: 403, body: 'Accès refusé' });
     if (id === '503')
       return html(
@@ -151,7 +178,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
         localStorage.setItem('candidature-flow.' + k + '.v1', JSON.stringify(v));
       localStorage.setItem('flow.revision', revision);
     },
-    { profile, applications, revision },
+    { profile, applications: prior, revision: oldRevision },
   );
 
   await page.goto(url);
@@ -170,9 +197,12 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
   await popup.close();
   page.on('dialog', (d) => d.accept());
   await page.getByRole('button', { name: /Mes candidatures/ }).click();
+  await page.locator('tbody tr').filter({ hasText: 'Poste 501' }).first().waitFor();
   await page.locator('thead input').check();
   const last = page.locator('tbody tr').filter({ hasText: 'Poste 505' }).locator('input[type=checkbox]');
   const denied = page.locator('tbody tr').filter({ hasText: 'Poste 506' }).locator('input[type=checkbox]');
+  const custom = page.locator('tbody tr').filter({ hasText: 'Poste 507' }).locator('input[type=checkbox]');
+  await custom.uncheck();
   await denied.uncheck();
   await last.uncheck();
   await page.getByText('Enchaîner les sites (4)').click();
@@ -234,5 +264,27 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
   assert.equal(await draft.locator('[type=file]').evaluate((el) => el.files[0]?.name), 'CV.pdf');
   assert.equal(await draft.locator('textarea').inputValue(), 'Poste 505 pour Example');
   assert.equal((await post('/api/form/' + job.id, {})).status, 204);
+  await draft.close();
+  await page.getByRole('button', { name: /Mes candidatures/ }).click();
+  await page.locator('thead input').check();
+  await page.locator('thead input').uncheck();
+  await custom.check();
+  await page.getByText('Enchaîner les sites (1)').click();
+  await personal.check();
+  await dialog.getByRole('checkbox', { name: /Envoyer automatiquement/ }).check();
+  await dialog.getByRole('button', { name: /Autoriser et continuer/ }).click();
+  for (let i = 0; i < 80; i++) {
+    if (db.prepare("select id from tasks where reason='smart_consent'").get()) break;
+    await delay(150);
+  }
+  assert.equal(db.prepare("select committed from tasks where reason='smart_consent'").get()?.committed, 0);
+  const componentTab = browser.pages().find((p) => p.url().includes('507?'));
+  assert.equal(await componentTab.locator('#confirm-email-input').inputValue(), 'camille@example.org');
+  assert.equal(await componentTab.locator('textarea').inputValue(), 'Poste 507 pour Example');
+  assert.equal(
+    await componentTab.locator('oc-resume-upload input').evaluate((el) => el.files[0]?.name),
+    'CV.pdf',
+  );
+  assert.equal(await componentTab.locator('input[type=checkbox]').isChecked(), false);
   assert.deepEqual(sent, ['502']);
 });

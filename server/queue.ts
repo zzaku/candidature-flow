@@ -7,6 +7,7 @@ import { chromeSelection, connected } from './chrome.js';
 import { bpceChoices } from '../shared/bpce.js';
 import { reviewed } from './bpceNotices.js';
 import { allowed } from './access.js';
+import { identity as offerIdentity } from '../shared/identity.js';
 import { posting, bpceId, bpceForm } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
@@ -595,6 +596,39 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
         new Set(value.applications.map((a) => a.id)).size !== value.applications.length
       )
         throw Error();
+      // A second tab may have added offers. Only an unchanged local snapshot
+      // may import an exact prefix of new offers, never a modification or deletion.
+      if (
+        req.body.acceptAdditions === true &&
+        !req.body.archive &&
+        req.body.base &&
+        hash(JSON.stringify(value)) === req.body.base
+      ) {
+        const saved = workspace();
+        const extra = (saved?.applications.length ?? 0) - value.applications.length;
+        if (
+          extra > 0 &&
+          !saved.preferences &&
+          hash(JSON.stringify({ profile: saved.profile, applications: saved.applications.slice(extra) })) ===
+            req.body.base
+        ) {
+          const additions: Application[] = saved.applications.slice(0, extra);
+          const known = new Set(value.applications.map((a) => offerIdentity(a.offerUrl)));
+          for (const a of additions) {
+            const key = offerIdentity(a.offerUrl);
+            if (
+              a.kind !== 'offer' ||
+              !key ||
+              known.has(key) ||
+              a.sentAt ||
+              !['ready', 'draft'].includes(a.status)
+            )
+              throw Error();
+            known.add(key);
+          }
+          return void res.json({ additions });
+        }
+      }
       const revision = sync(
         { ...value, applications: value.applications, preferences: req.body.preferences },
         req.body.base,

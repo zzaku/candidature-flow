@@ -51,6 +51,9 @@ const step = z
         'conflict',
         'destination',
         'smart_form',
+        'smart_consent',
+        'smart_review',
+        'smart_city',
         'smart_denied',
         'smart_limit',
         'smart_closed',
@@ -230,7 +233,12 @@ export async function inChrome(
         }
         clearTimeout(timeout);
         timeout = setTimeout(drop, 95000);
-        return { ok: true };
+        return {
+          ok: true,
+          available: Object.entries(values)
+            .filter(([, v]) => v)
+            .map(([k]) => k),
+        };
       }
       if (op.seq === 1) throw Error();
       if (op.action === 'finish') {

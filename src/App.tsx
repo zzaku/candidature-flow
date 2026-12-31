@@ -661,7 +661,7 @@ function App() {
   }
 
   const [schedule, setSchedule] = useState('');
-  const session = useSessions(profile, applications);
+  const session = useSessions(profile, applications, setApplications);
   const { queue } = session;
   useEffect(() => {
     if (!queue.length) return;

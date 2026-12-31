@@ -259,7 +259,10 @@
     verified.set(el, { field, value: el.value });
     return { ok: true };
   }
-  globalThis.flowForm = async (url, command, packet) => {
+  const component = globalThis.createFlowOneClick();
+  globalThis.flowForm = async (url, command, packet, available) => {
+    const step = await component({ url, command, packet, available });
+    if (!step.native) return step;
     const item = await inspect(url);
     if (command === 'inspect') {
       pending = item;
