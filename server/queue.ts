@@ -1,3 +1,4 @@
+import { batchChoices } from './smartChoices.js';
 import { z } from 'zod';
 import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -42,6 +43,7 @@ const message = z.object({
   url: z.string().max(2000).default(''),
   resume: z.boolean().default(false),
   auto: z.boolean().default(false),
+  reuseNotice: z.boolean().optional(),
   bpce: bpceChoices.optional(),
   chrome: chromeSelection.optional(),
   followup: z.number().int().positive().optional(),
@@ -50,6 +52,7 @@ const message = z.object({
   deadline: z.number().optional(),
 });
 export type Message = z.infer<typeof message> & {
+  choices?: ReturnType<typeof batchChoices>;
   profile: CandidateProfile;
   snapshot: string;
   detected?: boolean;
@@ -462,6 +465,8 @@ export function worker(
     const id = row.id,
       live = row.mode === 'web' ? track(id) : undefined,
       m: Message = JSON.parse(row.payload);
+    if (row.mode === 'web' && m.auto && m.reuseNotice)
+      m.choices = batchChoices(row.campaign, m.company, m.url);
     function guard(phase: string) {
       transaction(() => {
         const t = task(id),

@@ -844,6 +844,7 @@ function App() {
     automated: string[],
     bpce?: { requestId: string; choices: Choices },
     chrome?: ChromeBatch,
+    reuseNotice = false,
   ) {
     const automatic = new Set(automated);
     if (!targets.length) return;
@@ -872,6 +873,9 @@ function App() {
           ' dossier(s), jusqu’à ' +
           parallel +
           ' à la fois ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
+          (reuseNotice
+            ? 'SmartRecruiters · réutiliser ton accord explicite pour la même notice obligatoire du même employeur dans ce lot.\n'
+            : '') +
           (resume && chosen.some((a) => chrome?.fallback || !chrome?.targets.has(a.id))
             ? 'Dans les sessions isolées, en cas de blocage, le préremplissage pourra reprendre une fois sur la nouvelle étape pendant 60 secondes.\n'
             : '') +
@@ -907,6 +911,7 @@ function App() {
           letter: a.letter,
           resume: resume && (!!chrome?.fallback || !chrome?.targets.has(a.id)),
           auto: automatic.has(a.id),
+          reuseNotice: reuseNotice && automatic.has(a.id),
           chrome: chrome?.targets.has(a.id)
             ? { fallback: chrome.fallback, client: chrome.client, target: chrome.targets.get(a.id) }
             : undefined,
@@ -2215,7 +2220,13 @@ function App() {
                   </p>
                   <div className="setting-hint">
                     {chromeClient ? (
-                      'Garde cet onglet ouvert. Aucune importation dans l’extension n’est nécessaire pour un lot.'
+                      document.documentElement.dataset.flowChromeVersion ? (
+                        'Version ' +
+                        document.documentElement.dataset.flowChromeVersion +
+                        ' · Garde cet onglet ouvert. Aucune importation dans l’extension n’est nécessaire pour un lot.'
+                      ) : (
+                        'Ancienne extension détectée. Actualise CandidatureFlow dans chrome://extensions puis recharge cette page.'
+                      )
                     ) : (
                       <>
                         Dans <code>chrome://extensions</code>, active le mode développeur. Charge le dossier{' '}

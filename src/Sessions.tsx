@@ -54,6 +54,13 @@ const reasons: Record<string, string> = {
     'SmartRecruiters demande ton choix de confidentialité. Lis la notice dans Chrome puis vérifie le dépôt.',
   smart_review: 'Saisie terminée. Vérifie le récapitulatif et le bouton de dépôt dans Chrome.',
   smart_city: 'Sélectionne ta ville dans la liste SmartRecruiters puis vérifie le formulaire.',
+  cv_verify:
+    'Le site ne confirme pas la présence du CV validé. Vérifie la pièce jointe dans Chrome avant de poursuivre.',
+  smart_step:
+    'Le passage à la suite n’est pas confirmé. Vérifie les messages du formulaire dans Chrome. Aucun clic répété.',
+  smart_phone: 'Vérifie le numéro et l’indicatif dans Chrome. Le site n’a pas confirmé le numéro français.',
+  smart_required: 'Un champ obligatoire est vide ou refusé. Vérifie le champ signalé dans Chrome.',
+  smart_choice: 'Le site demande une réponse personnelle. Vérifie le choix obligatoire dans Chrome.',
   smart_form: 'La page SmartRecruiters ne présente pas de formulaire reconnu.',
 
   letter_review: 'Vérifie le poste et l’entreprise dans la lettre',
@@ -62,7 +69,6 @@ const reasons: Record<string, string> = {
   stop: 'Arrêt demandé',
   pdf: 'Création du PDF impossible',
   phone: 'Vérifie le numéro français dans Mon profil.',
-  cv_verify: 'Vérifie le CV sur le site. Le fichier joint ne peut pas être contrôlé.',
   choices: 'Vérifie les choix et les notices BPCE dans Chrome.',
   login: 'Identification ou choix personnel requis dans Chrome.',
   unknown_form: 'Formulaire BPCE différent. Vérifie les champs et les pièces dans Chrome.',

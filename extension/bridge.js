@@ -22,8 +22,10 @@
   });
   const stream = new EventSource('/api/chrome/events');
   function status(id) {
-    if (id) root.dataset.flowChrome = id;
-    else delete root.dataset.flowChrome;
+    if (id) {
+      root.dataset.flowChrome = id;
+      root.dataset.flowChromeVersion = chrome.runtime.getManifest().version;
+    } else delete root.dataset.flowChrome;
     window.dispatchEvent(new Event('flowChrome'));
   }
   function clear() {

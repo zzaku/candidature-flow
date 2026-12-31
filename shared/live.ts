@@ -4,6 +4,8 @@ export const fields = {
   ...answerNames,
   title: 'Civilité',
   privacy: 'Choix de confidentialité',
+  choice: 'Réponse obligatoire',
+  required: 'Champ obligatoire',
   first: 'Prénom',
   last: 'Nom',
   name: 'Nom complet',

@@ -192,14 +192,35 @@ async function run(job, ask, release) {
     if (!frame.result) throw Error();
     return frame.result;
   }
-  let patience = 60;
+  let patience = 60,
+    manualUntil = 0,
+    nextCheck = 0;
   for (let count = 0; count < 64;) {
     const op = await invoke('inspect');
     if (op.wait) {
-      if (--patience <= 0) return fail('smart_form');
+      if (--patience <= 0) return fail(op.timeout || 'smart_form');
       await delay(175);
       continue;
     }
+    if (op.action === 'manual') {
+      if (!job.auto) return fail(op.reason);
+      manualUntil ||= Date.now() + 60000;
+      if (Date.now() >= manualUntil) return fail(op.reason);
+      if (op.layout || Date.now() >= nextCheck) {
+        const grant = await ask(op);
+        nextCheck = Date.now() + (op.notice ? 3000 : 60000);
+        if (grant.apply) {
+          const result = await invoke('perform', grant);
+          if (!result.ok) return fail(result.reason || op.reason);
+          await delay(250);
+          continue;
+        }
+      }
+      await delay(300);
+      continue;
+    }
+    nextCheck = 0;
+    if (op.action === 'remember' && !job.auto) return fail('smart_consent');
     if (op.reason === 'smart_unavailable' && !count) return { reason: job.refused || op.reason };
     if (op.reason) return fail(op.reason);
     if (op.action === 'submit' && !job.auto) return fail('review');

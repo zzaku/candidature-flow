@@ -1,3 +1,4 @@
+import { manualField } from './smartChoices.js';
 import type { Express, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -20,7 +21,22 @@ const step = z
     url: z.string().max(2000),
     seq: z.number().int().positive(),
     descriptor: fieldDescriptor.optional(),
-    action: z.enum(['start', 'identify', 'fill', 'upload', 'next', 'submit', 'finish', 'closed']),
+    notice: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    action: z.enum([
+      'start',
+      'identify',
+      'manual',
+      'remember',
+      'fill',
+      'upload',
+      'next',
+      'submit',
+      'finish',
+      'closed',
+    ]),
     field: z
       .enum([
         'name',
@@ -54,6 +70,11 @@ const step = z
         'smart_consent',
         'smart_review',
         'smart_city',
+        'smart_phone',
+        'smart_step',
+        'smart_choice',
+        'smart_required',
+        'cv_verify',
         'smart_denied',
         'smart_limit',
         'smart_closed',
@@ -189,6 +210,7 @@ export async function inChrome(
       settled = false,
       held: (() => void) | undefined;
     const evidence = new Set<string>();
+    let manual = '';
     let complete = opened;
     function clean() {
       clearTimeout(timeout);
@@ -232,7 +254,7 @@ export async function inChrome(
           throw e;
         }
         clearTimeout(timeout);
-        timeout = setTimeout(drop, 95000);
+        timeout = setTimeout(drop, 110000);
         return {
           ok: true,
           available: Object.entries(values)
@@ -293,6 +315,26 @@ export async function inChrome(
         if (!op.descriptor) throw Error();
         return resolveField(op.descriptor).then((key) => ({ key }));
       }
+      if (op.action === 'manual' || op.action === 'remember') {
+        if (!m.auto || !exposed || !evidence.has('cv')) throw Error();
+        const remember = op.action === 'remember';
+        const field = manualField(op.reason);
+        if (remember && !op.notice) throw Error();
+        const apply = !!op.notice && field === 'privacy' && !!m.choices?.(op.notice);
+        if (remember || apply || manual !== field) {
+          guard(remember ? 'resume' : apply ? 'fill' : 'manual');
+          complete();
+          complete = live.action(
+            remember || apply ? 'select' : 'manual',
+            remember ? 'privacy' : field,
+            op.layout,
+          );
+          manual = remember || apply ? '' : field;
+        }
+        if (remember && op.notice) m.choices?.(op.notice, true);
+        return { ok: true, apply };
+      }
+      manual = '';
       const field = op.field;
       if (op.action === 'submit') {
         if (

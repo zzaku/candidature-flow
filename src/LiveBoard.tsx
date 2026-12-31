@@ -36,6 +36,14 @@ function useBoard() {
 }
 
 function label(frame: Frame) {
+  if (frame.action === 'manual' && frame.field) {
+    if (frame.done) return 'Réponse dans Chrome · ' + fields[frame.field];
+    return (
+      (frame.field === 'privacy'
+        ? 'Lis la notice et indique ton choix dans Chrome'
+        : fields[frame.field] + ' à compléter dans Chrome') + ' · reprise automatique pendant 60 s'
+    );
+  }
   if (isClick(frame.action)) return (frame.done ? 'Clic sur « ' : 'Cible « ') + actions[frame.action] + ' »';
   return actions[frame.action] + (frame.field ? ' · ' + fields[frame.field] : '');
 }

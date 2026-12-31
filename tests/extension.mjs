@@ -1,4 +1,4 @@
-import { component } from './oneclick-fixture.mjs';
+import { component, steps } from './oneclick-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -45,8 +45,10 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     name: 'Camille Test',
     email: 'camille@example.org',
     answers: { postal: '75000' },
+    city: 'Paris (75)',
+    phone: '0600000000',
   };
-  const applications = ['501', '502', '503', '504', '505', '506', '507'].map((id) => ({
+  const applications = ['501', '502', '503', '504', '505', '506', '507', '508', '509'].map((id) => ({
     id: crypto.randomUUID(),
     company: 'Example',
     position: 'Poste ' + id,
@@ -136,7 +138,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     const req = r.request();
     if (req.url().startsWith('chrome-extension://') || req.url().startsWith(url + '/')) return r.continue();
     const parts =
-      /^https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\/company\/Example\/publication\/aaaaaaaa-aaaa-4444-aaaa-000000000(50[1-57])\?dcr_ci=Example$/.exec(
+      /^https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\/company\/Example\/publication\/aaaaaaaa-aaaa-4444-aaaa-000000000(50[1-57-9])\?dcr_ci=Example$/.exec(
         req.url(),
       );
     if (!parts) return r.abort();
@@ -150,6 +152,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
       return html('<h1>Merci pour votre candidature</h1>');
     }
     visited.push(id);
+    if (id === '508' || id === '509') return html(steps());
     if (id === '507') return html(component());
     if (id === '501') return r.fulfill({ status: 403, body: 'Accès refusé' });
     if (id === '503')
@@ -202,6 +205,11 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
   const last = page.locator('tbody tr').filter({ hasText: 'Poste 505' }).locator('input[type=checkbox]');
   const denied = page.locator('tbody tr').filter({ hasText: 'Poste 506' }).locator('input[type=checkbox]');
   const custom = page.locator('tbody tr').filter({ hasText: 'Poste 507' }).locator('input[type=checkbox]');
+  const dynamic = page
+    .locator('tbody tr')
+    .filter({ hasText: /Poste 50[89]/ })
+    .locator('input[type=checkbox]');
+  for (const check of await dynamic.all()) await check.uncheck();
   await custom.uncheck();
   await denied.uncheck();
   await last.uncheck();
@@ -287,4 +295,35 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
   );
   assert.equal(await componentTab.locator('input[type=checkbox]').isChecked(), false);
   assert.deepEqual(sent, ['502']);
+  await componentTab.close();
+  await page.getByRole('button', { name: /Mes candidatures/ }).click();
+  await page.locator('thead input').check();
+  await page.locator('thead input').uncheck();
+  for (const check of await dynamic.all()) await check.check();
+  await page.getByText('Enchaîner les sites (2)').click();
+  await personal.check();
+  await dialog.getByRole('checkbox', { name: /Envoyer automatiquement/ }).check();
+  const reuse = dialog.getByRole('checkbox', { name: /Réutiliser dans ce lot/ });
+  assert.equal(await reuse.isChecked(), false);
+  await reuse.check();
+  await dialog.getByRole('button', { name: /Autoriser et continuer/ }).click();
+  await page
+    .getByText(/Lis la notice et indique ton choix/)
+    .first()
+    .waitFor({ timeout: 18000 });
+  const first = browser.pages().find((p) => /50[89][?]/.test(p.url()));
+  assert.equal(await first.locator('#notice').isChecked(), false);
+  assert.equal(await first.locator('[name=zip]').inputValue(), '75000');
+  assert.equal(await first.evaluate(() => window.moves), 1);
+  assert.equal(await first.evaluate(() => window.citySelected), true);
+  assert.equal(await first.evaluate(() => window.phone), '06 00000000');
+  await first.locator('#notice').check();
+  for (
+    let i = 0;
+    i < 120 && db.prepare("select count(*) n from tasks where state='confirmé web'").get().n < 3;
+    i++
+  )
+    await delay(200);
+  assert.deepEqual(sent.sort(), ['502', '508', '509']);
+  assert.equal(db.prepare("select count(*) n from tasks where state='confirmé web'").get().n, 3);
 });

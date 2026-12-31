@@ -39,6 +39,7 @@ export function SiteReview({
     automated: string[],
     bpce?: { requestId: string; choices: Choices },
     chrome?: ChromeBatch,
+    reuseNotice?: boolean,
   ) => Promise<void>;
   mark: (id: string) => void;
   changed: () => void;
@@ -69,10 +70,12 @@ export function SiteReview({
 
   const [preview, show] = useState<Preview>();
   const [title, setTitle] = useState<Choices['title'] | ''>('');
+  const [reuseNotice, setReuseNotice] = useState(false);
   const [accepted, accept] = useState(false);
   const [future, choose] = useState('');
   function resetChoices() {
     show(undefined);
+    setReuseNotice(false);
     accept(false);
     choose('');
     setTitle('');
@@ -122,6 +125,7 @@ export function SiteReview({
         client && smart.length
           ? { client, fallback: !personal, targets: new Map(smart.map((r) => [r.id, r.chromeTarget!])) }
           : undefined,
+        automatic && smart.length > 1 && reuseNotice,
       );
       close();
     } catch (e) {
@@ -243,6 +247,12 @@ export function SiteReview({
               </h3>
               {client ? (
                 <>
+                  {!document.documentElement.dataset.flowChromeVersion && (
+                    <p role="alert">
+                      Ancienne extension détectée. Pour activer les formulaires en plusieurs étapes, actualise
+                      CandidatureFlow dans <code>chrome://extensions</code> puis recharge cette page.
+                    </p>
+                  )}
                   <label>
                     <input
                       type="checkbox"
@@ -299,6 +309,29 @@ export function SiteReview({
               />{' '}
               Envoyer automatiquement après validation du lot ({selected.filter((r) => r.auto).length})
             </label>
+          )}
+          {automatic && smart.length > 0 && (
+            <section className="chrome-choice">
+              <strong>Questions obligatoires sur SmartRecruiters</strong>
+              <p>
+                Si une réponse manque, complète le champ indiqué dans Chrome. Pendant 60 secondes, la saisie
+                reprend seule après ton choix, jusqu’à l’envoi. Laisse les boutons Suivant et Envoyer à
+                l’application.
+              </p>
+              {smart.length > 1 && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={reuseNotice}
+                    disabled={busy}
+                    onChange={(e) => setReuseNotice(e.target.checked)}
+                  />
+                  Réutiliser dans ce lot mon accord donné dans Chrome pour la même notice obligatoire du même
+                  employeur, si le texte et le lien sont identiques. Les SMS et les futures offres restent à
+                  mon choix.
+                </label>
+              )}
+            </section>
           )}
           {needChoices && (
             <section className="bpce-decisions">
@@ -451,7 +484,7 @@ export function AnswerBook({ value = {}, save }: { value?: Answers; save: (v: An
       <summary>Mes réponses de formulaire ({Object.values(value).filter(Boolean).length})</summary>
       <p>
         Seules les réponses validées seront réutilisées sur les sites autorisés. Efface une valeur puis valide
-        pour la retirer. Les cases de consentement restent manuelles.
+        pour la retirer. Tu gardes la main sur les choix de confidentialité.
       </p>
       <form
         onSubmit={(e) => {

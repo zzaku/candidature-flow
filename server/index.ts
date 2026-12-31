@@ -388,6 +388,7 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
     const result = await openWeb(
       {
         resume: m.resume,
+        choices: m.choices,
         bpce: m.bpce,
         uuid: info?.uuid,
         url: m.url,

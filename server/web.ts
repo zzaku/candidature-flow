@@ -1,3 +1,4 @@
+import type { batchChoices } from './smartChoices.js';
 import { oneClick } from './oneClick.js';
 import { smartEntry, smartEntrySelector, smartForms, smartFailure } from './smart.js';
 import { allowed } from './access.js';
@@ -17,6 +18,7 @@ declare global {
   var classifyFlowField: (attributes: string[], type: string) => string;
 }
 export type Packet = {
+  choices?: ReturnType<typeof batchChoices>;
   bpce?: Choices;
   url: string;
   uuid?: string;
