@@ -10,14 +10,13 @@ const url = 'https://jobs.smartrecruiters.com/Example/502';
 const uuid = 'aaaaaaaa-aaaa-4444-aaaa-000000000502';
 const target = smartForms(url, uuid)[1];
 
-async function bridge(t) {
+async function bridge(t, viaVite = false) {
   const app = express();
   app.use(express.json());
   installChrome(app);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const origin = 'http://127.0.0.1:' + server.address().port;
-  const stream = origin + '/api/chrome/events';
+  const api = 'http://127.0.0.1:' + server.address().port;
   const previous = process.env.AUTHORIZED_APPLICATION_URLS;
   process.env.AUTHORIZED_APPLICATION_URLS = [url, target].join(',');
   t.after(() => {
@@ -26,6 +25,27 @@ async function bridge(t) {
     server.closeAllConnections();
     server.close();
   });
+  let origin = api;
+  if (viaVite) {
+    const { createServer } = await import('vite');
+    const { default: config } = await import('../vite.config.ts');
+    const rule = config.server.proxy['/api'];
+    const vite = await createServer({
+      configFile: false,
+      appType: 'custom',
+      server: {
+        host: '127.0.0.1',
+        hmr: false,
+        watch: null,
+        proxy: { '/api': typeof rule === 'string' ? api : { ...rule, target: api } },
+      },
+    });
+    t.after(() => vite.close());
+    vite.httpServer.listen(0, '127.0.0.1');
+    await once(vite.httpServer, 'listening');
+    origin = 'http://127.0.0.1:' + vite.httpServer.address().port;
+  }
+  const stream = origin + '/api/chrome/events';
   assert.equal((await fetch(stream)).status, 403);
   const res = await fetch(stream, { headers: { 'Sec-Fetch-Site': 'same-origin' } });
   assert.equal(res.status, 200);
@@ -94,6 +114,15 @@ async function bridge(t) {
   }
   return { start, run, phases, client, reader };
 }
+
+test('Le proxy Vite conserve l’origine de Chrome du premier contact à la fin du lot', async (t) => {
+  const { start, reader } = await bridge(t, true);
+  const { send, fill, done } = await start({ auto: false });
+  await fill();
+  assert.equal((await send(5, { action: 'finish', reason: 'review' })).status, 200);
+  assert.equal((await done).state, 'prérempli');
+  await reader.cancel();
+});
 
 test(
   'Chrome lie chaque action à la publication, l’onglet local et la séquence autorisés',
