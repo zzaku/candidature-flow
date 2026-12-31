@@ -8,6 +8,18 @@
   const root = document.documentElement;
   const ports = new Map();
   let client;
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (
+      sender.id !== chrome.runtime.id ||
+      sender.url !== chrome.runtime.getURL('popup.html') ||
+      !client ||
+      root.dataset.flowChrome !== client
+    )
+      return;
+    if (message.type === 'flowReview')
+      window.dispatchEvent(new CustomEvent('flowReview', { detail: message.url }));
+    if (message.type === 'flowReview' || message.type === 'flowStatus') reply(true);
+  });
   const stream = new EventSource('/api/chrome/events');
   function status(id) {
     if (id) root.dataset.flowChrome = id;
@@ -34,7 +46,16 @@
     if (task.kind === 'hello') {
       client = task.client;
       try {
-        if (await chrome.runtime.sendMessage({ type: 'flowReady' })) status(client);
+        if (await chrome.runtime.sendMessage({ type: 'flowReady' })) {
+          const ack = await fetch('/api/chrome/ready', {
+            method: 'POST',
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ client: task.client }),
+          });
+          if (ack.ok && client === task.client) status(client);
+          else clear();
+        }
       } catch {
         clear();
       }
@@ -79,6 +100,7 @@
         port.postMessage(reply);
       } catch {
         clearInterval(timer);
+        if (!ended && client) submit({ action: 'closed' }).catch(() => {});
         port.disconnect();
         ports.delete(task.ticket);
       }

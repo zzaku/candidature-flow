@@ -43,6 +43,15 @@ async function bridge(t) {
     return event;
   }
   const { client } = await receive();
+  assert.equal(connected(client), false);
+  const connect = (source) =>
+    fetch(origin + '/api/chrome/ready', {
+      method: 'POST',
+      headers: { origin: source, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client }),
+    });
+  assert.equal((await connect('https://example.org')).status, 409);
+  assert.equal((await connect(origin)).status, 204);
   assert.equal(connected(client), true);
   const phases = [];
   const run = (opts = {}, guard = (phase) => phases.push(phase)) =>
@@ -71,8 +80,9 @@ async function bridge(t) {
       fetch(origin + '/api/chrome/step', {
         method: 'POST',
         headers: { Origin: source, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seq, ticket: event.ticket, url: target, client, ...op }),
+        body: JSON.stringify({ seq: seq + 1, ticket: event.ticket, url: target, client, ...op }),
       });
+    assert.equal((await send(0, { action: 'start' })).status, 200);
     async function fill() {
       for (const [i, field] of ['name', 'email', 'cv', 'letter'].entries()) {
         const r = await send(i + 1, { action: field === 'cv' ? 'upload' : 'fill', field });
@@ -99,7 +109,7 @@ test(
     }
     assert.equal((await send(1, name, 'http://localhost:5173')).status, 409);
     assert.equal((await send(2, name)).status, 409);
-    assert.deepEqual(phases, ['open']);
+    assert.deepEqual(phases, ['open', 'open']);
     await fill();
     assert.equal((await send(4, name)).status, 409);
     assert.equal((await send(5, { action: 'submit' })).status, 409);

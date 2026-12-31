@@ -4,11 +4,12 @@ import { z } from 'zod';
 import { allowed } from './access.js';
 import { smartForms } from './smart.js';
 import type { Message } from './queue.js';
+import { fieldDescriptor, fieldResolver } from './fieldHelp.js';
 import { hash } from './store.js';
 import { holdWindow, type Tracker } from './live.js';
 
 export const chromeSelection = z
-  .object({ client: z.string().uuid(), target: z.string().url().max(2000) })
+  .object({ client: z.string().uuid(), target: z.string().url().max(2000), fallback: z.boolean().optional() })
   .strict();
 const coordinate = z.number().int().min(0).max(1000);
 const rect = z.tuple([coordinate, coordinate, coordinate, coordinate]);
@@ -18,8 +19,27 @@ const step = z
     ticket: z.string().uuid(),
     url: z.string().max(2000),
     seq: z.number().int().positive(),
-    action: z.enum(['fill', 'upload', 'next', 'submit', 'finish', 'closed']),
-    field: z.enum(['name', 'first', 'last', 'email', 'city', 'phone', 'letter', 'cv', 'cover']).optional(),
+    descriptor: fieldDescriptor.optional(),
+    action: z.enum(['start', 'identify', 'fill', 'upload', 'next', 'submit', 'finish', 'closed']),
+    field: z
+      .enum([
+        'name',
+        'first',
+        'last',
+        'email',
+        'city',
+        'phone',
+        'letter',
+        'cv',
+        'cover',
+        'postal',
+        'address',
+        'availability',
+        'github',
+        'linkedin',
+        'portfolio',
+      ])
+      .optional(),
     layout: z.object({ target: rect.optional(), controls: z.array(rect).max(24) }).optional(),
     reason: z
       .enum([
@@ -47,7 +67,7 @@ const step = z
   .strict();
 type Step = z.infer<typeof step>;
 type Result = { state: string; reason: string };
-type Connection = { client: string; origin: string; res: Response };
+type Connection = { client: string; origin: string; res: Response; ready?: boolean };
 type Session = {
   connection: Connection;
   target: string;
@@ -82,7 +102,16 @@ export function installChrome(app: Express) {
       for (const job of active.values()) if (job.connection === connection) job.drop();
     });
   });
-  app.post('/api/chrome/step', (req, res) => {
+  app.post('/api/chrome/ready', (req, res) => {
+    const connection = clients.get(req.body?.client);
+    if (!connection || connection.origin !== req.headers.origin) return void res.sendStatus(409);
+    connection.ready = true;
+    res.sendStatus(204);
+  });
+  app.get('/api/chrome/status', (_, res) =>
+    res.json({ connected: [...clients.values()].some((c) => c.ready) }),
+  );
+  app.post('/api/chrome/step', async (req, res) => {
     const op = step.safeParse(req.body);
     if (!op.success) return void res.sendStatus(400);
     const x = op.data,
@@ -97,7 +126,7 @@ export function installChrome(app: Express) {
       return void res.sendStatus(409);
     job.seq = x.seq;
     try {
-      res.json(job.step(x));
+      res.json(await job.step(x));
     } catch {
       job.drop();
       res.sendStatus(409);
@@ -105,7 +134,7 @@ export function installChrome(app: Express) {
   });
 }
 export function connected(client: string) {
-  return clients.has(client);
+  return !!clients.get(client)?.ready;
 }
 const failed = (reason: string): Result => ({ state: 'erreur avant transmission', reason });
 export async function inChrome(
@@ -117,7 +146,7 @@ export async function inChrome(
   live: Tracker,
 ): Promise<Result> {
   const found = m.chrome && clients.get(m.chrome.client);
-  if (!found || !m.chrome) return failed('chrome_lost');
+  if (!found?.ready || !m.chrome) return failed('chrome_lost');
   const connection = found;
   const target = m.chrome.target;
   if (smartForms(m.url, uuid)[1] !== target || !allowed(target) || !allowed(m.url))
@@ -135,7 +164,9 @@ export async function inChrome(
       ))
   )
     return failed('conflict');
+  const resolveField = fieldResolver(p.answers);
   const values = {
+    ...p.answers,
     name: p.name,
     first,
     last,
@@ -175,13 +206,33 @@ export async function inChrome(
             : failed('chrome_lost'),
       );
     }
-    const timeout = setTimeout(drop, 95000);
+    let timeout = setTimeout(() => {
+      if (settled) return;
+      clean();
+      settled = true;
+      resolve(failed('chrome_timeout'));
+    }, 8000);
     function operate(op: Step) {
       if (op.action === 'closed') {
         drop();
         return {};
       }
       if (settled) throw Error();
+      if (op.action === 'start') {
+        if (op.seq !== 1 || !allowed(target) || !allowed(m.url)) throw Error();
+        try {
+          guard('open');
+        } catch (e) {
+          clean();
+          settled = true;
+          reject(e);
+          throw e;
+        }
+        clearTimeout(timeout);
+        timeout = setTimeout(drop, 95000);
+        return { ok: true };
+      }
+      if (op.seq === 1) throw Error();
       if (op.action === 'finish') {
         const reason = op.reason || 'chrome_lost';
         let result: Result;
@@ -230,6 +281,10 @@ export async function inChrome(
         return {};
       }
       if (submitted || op.seq > 64 || !allowed(target) || !allowed(m.url)) throw Error();
+      if (op.action === 'identify') {
+        if (!op.descriptor) throw Error();
+        return resolveField(op.descriptor).then((key) => ({ key }));
+      }
       const field = op.field;
       if (op.action === 'submit') {
         if (

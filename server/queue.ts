@@ -182,7 +182,7 @@ function eligible(
       !allowed(m.chrome.target)
     )
       return 'destination';
-    if (!connected(m.chrome.client)) return 'chrome_lost';
+    if (!m.chrome.fallback && !connected(m.chrome.client)) return 'chrome_lost';
   }
   if (bpceId(m.url)) {
     const ad = verifiedBPCE(m.url, a.reference);
@@ -491,6 +491,8 @@ export function worker(
         }
         if (t.mode === 'web' && m.chrome) {
           if (!allowed(m.url) || !allowed(m.chrome.target)) throw new Halt('destination');
+          if (phase === 'fallback' && (!m.chrome.fallback || t.exposed || t.committed))
+            throw new Halt('approval_changed');
           if (phase === 'submit' && (!m.auto || t.committed)) throw new Halt('approval_changed');
         }
         if (t.mode === 'web' && bpceId(m.url)) {

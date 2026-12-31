@@ -380,10 +380,11 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
   const info = m.url ? await lookup(m.url, true) : undefined;
   if (info?.closed) fail('CLOSED');
   if (web) {
-    if (m.chrome)
+    if (m.chrome && !m.chrome.fallback)
       return live
         ? inChrome(m, info?.uuid, cv, letterPdf, guard, live)
         : { state: 'erreur avant transmission', reason: 'chrome_lost' };
+    let exposed = false;
     const result = await openWeb(
       {
         resume: m.resume,
@@ -394,11 +395,28 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
         letter,
         cv,
         cover: letterPdf,
-        guard,
+        fallback: m.chrome?.fallback,
+        guard: (phase) => {
+          guard(phase);
+          if (['fill', 'upload', 'next', 'submit', 'manual'].includes(phase)) exposed = true;
+        },
         live,
       },
       m.auto,
     );
+    // Only an isolated browser connection failure before any exposure is eligible.
+    // Access refusals, ambiguous destinations, challenges and uncertain sends are terminal.
+    if (
+      m.chrome?.fallback &&
+      live &&
+      !exposed &&
+      result.unavailable &&
+      result.reason === 'smart_connection'
+    ) {
+      guard('fallback');
+      live.action('fallback')();
+      return inChrome(m, info?.uuid, cv, letterPdf, guard, live);
+    }
     return {
       state: result.unavailable
         ? 'erreur avant transmission'

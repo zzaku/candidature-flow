@@ -18,6 +18,7 @@ export type Field = keyof typeof fields;
 export const actions = {
   manual: 'À toi dans Chrome · passe à l’étape suivante',
   open: 'Ouverture du site',
+  fallback: 'Relais vers l’extension Chrome',
   start: 'Postuler',
   fill: 'Saisie',
   select: 'Sélection',

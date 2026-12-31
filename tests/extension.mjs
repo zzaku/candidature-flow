@@ -39,8 +39,13 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     (await fetch(url + '/api/cv', { method: 'POST', headers: { origin: url }, body: data })).status,
     204,
   );
-  const profile = { ...defaultProfile, name: 'Camille Test', email: 'camille@example.org' };
-  const applications = ['501', '502', '503', '504', '505'].map((id) => ({
+  const profile = {
+    ...defaultProfile,
+    name: 'Camille Test',
+    email: 'camille@example.org',
+    answers: { postal: '75000' },
+  };
+  const applications = ['501', '502', '503', '504', '505', '506'].map((id) => ({
     id: crypto.randomUUID(),
     company: 'Example',
     position: 'Poste ' + id,
@@ -97,12 +102,13 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
 
   const visited = [],
     sent = [];
-  const fields = '<input name="prenom"><input name="nom"><input name="email">';
+  const fields =
+    '<input name="prenom"><input name="nom"><input name="email"><label>Code postal<input type="text" name="postalCode"></label>';
   const files = '<input type="file" name="resume"><textarea name="coverLetter"></textarea>';
   const submit = '<button type="submit">Envoyer ma candidature</button>';
   await browser.route('**/*', async (r) => {
     const req = r.request();
-    if (req.url().startsWith(url + '/')) return r.continue();
+    if (req.url().startsWith('chrome-extension://') || req.url().startsWith(url + '/')) return r.continue();
     const parts =
       /^https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\/company\/Example\/publication\/aaaaaaaa-aaaa-4444-aaaa-000000000(50[1-5])\?dcr_ci=Example$/.exec(
         req.url(),
@@ -132,7 +138,7 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     return html(
       '<form method="post">' +
         fields +
-        '<button type="button">Continuer</button></form><script>document.querySelector("button").onclick=()=>{const f=document.forms[0];if(f.prenom.value==="Camille"&&f.nom.value==="Test"&&f.email.value==="camille@example.org")f.innerHTML=' +
+        '<button type="button">Continuer</button></form><script>document.querySelector("button").onclick=()=>{const f=document.forms[0];if(f.prenom.value==="Camille"&&f.nom.value==="Test"&&f.email.value==="camille@example.org"&&f.postalCode.value==="75000")f.innerHTML=' +
         JSON.stringify(files + submit) +
         '}</script>',
     );
@@ -155,10 +161,19 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
     .first()
     .click();
   await page.getByText('Extension connectée', { exact: true }).waitFor();
+  assert.equal((await (await fetch(url + '/api/chrome/status')).json()).connected, true);
+  const popup = await browser.newPage();
+  const worker = browser.serviceWorkers()[0];
+  await popup.goto('chrome-extension://' + new URL(worker.url()).host + '/popup.html');
+  await popup.getByText('Extension connectée', { exact: true }).waitFor({ timeout: 6000 });
+  assert.equal(await popup.locator('#manual').isVisible(), false);
+  await popup.close();
   page.on('dialog', (d) => d.accept());
   await page.getByRole('button', { name: /Mes candidatures/ }).click();
   await page.locator('thead input').check();
   const last = page.locator('tbody tr').filter({ hasText: 'Poste 505' }).locator('input[type=checkbox]');
+  const denied = page.locator('tbody tr').filter({ hasText: 'Poste 506' }).locator('input[type=checkbox]');
+  await denied.uncheck();
   await last.uncheck();
   await page.getByText('Enchaîner les sites (4)').click();
   const dialog = page.locator('dialog.review');
@@ -197,17 +212,22 @@ test('Chrome habituel, extension MV3 et formulaires interceptés', { timeout: 80
   await page.locator('thead input').check();
   await page.locator('thead input').uncheck();
   await last.check();
-  await page.getByText('Enchaîner les sites (1)').click();
+  await denied.check();
+  await page.getByText('Enchaîner les sites (2)').click();
   await personal.waitFor();
   assert.equal(await personal.isChecked(), false);
-  await personal.check();
+  await dialog.getByText(/l’extension prend le relais/).waitFor();
   assert.equal(await dialog.getByRole('checkbox', { name: /Envoyer automatiquement/ }).isChecked(), false);
   await dialog.getByRole('button', { name: /Autoriser et continuer/ }).click();
   for (let i = 0; i < 130; i++) {
     if (db.prepare("select id from tasks where state='prérempli'").get()) break;
     await delay(150);
   }
-  const job = db.prepare('select id,state,committed from tasks order by id desc limit 1').get();
+  const job = db.prepare("select id,state,committed from tasks where state='prérempli'").get();
+  assert.ok(job, JSON.stringify(db.prepare('select state,reason from tasks order by id').all()));
+  assert.equal(db.prepare("select count(*) n from history where phase='fallback'").get().n, 1);
+  assert.equal(db.prepare("select count(*) n from tasks where reason='smart_denied'").get().n, 2);
+  assert.deepEqual(visited.sort(), ['501', '502', '503', '504', '505']);
   assert.equal(job.state, 'prérempli');
   assert.equal(job.committed, 0);
   const draft = browser.pages().find((p) => p.url().includes('505?'));

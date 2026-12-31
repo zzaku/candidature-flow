@@ -23,7 +23,8 @@
     Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())), (n) =>
       n.toString(16).padStart(2, '0'),
     ).join('');
-  function classify(el) {
+  const recognized = new WeakMap();
+  function attributes(el) {
     const attrs = [
       el.name,
       el.id,
@@ -32,9 +33,20 @@
       el.getAttribute('aria-label'),
       el.getAttribute('formcontrolname'),
       el.getAttribute('data-testid'),
+      ...(el.getAttribute('aria-labelledby') || '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent),
       ...Array.from(el.labels || [], (l) => l.innerText),
     ];
-    return globalThis.classifyFlowField(attrs, el.type);
+    return attrs.filter(Boolean);
+  }
+  function classify(el) {
+    const attrs = attributes(el);
+    const saved = recognized.get(el);
+    return saved?.signature === JSON.stringify(attrs)
+      ? saved.key
+      : globalThis.classifyFlowField(attrs, el.type);
   }
   function mark(el) {
     marker?.remove();
@@ -94,6 +106,18 @@
     for (const el of fields) {
       if (el.form !== form) return stop('ambiguous');
       const field = classify(el);
+      if (
+        ['optional', 'unknown'].includes(field) &&
+        ['text', 'url', 'email', 'tel', 'textarea', 'date', 'select-one'].includes(el.type)
+      ) {
+        const attrs = attributes(el);
+        if (
+          recognized.get(el)?.signature !== JSON.stringify(attrs) &&
+          attrs.length <= 18 &&
+          attrs.every((x) => x.length <= 110)
+        )
+          return { el, action: 'identify', signature, descriptor: { attrs, type: el.type } };
+      }
       if (field === 'optional' && !el.required && el.getAttribute('aria-required') !== 'true') continue;
       if (['sensitive', 'unknown', 'optional'].includes(field)) {
         block = true;
@@ -162,6 +186,11 @@
     const { el, action, field } = item;
     if (!el.isConnected || location.href !== url || document.querySelector(challenge))
       return stop('destination');
+    if (action === 'identify') {
+      if (typeof packet.key !== 'string') return stop('validation');
+      recognized.set(el, { signature: JSON.stringify(item.descriptor.attrs), key: packet.key });
+      return { ok: true };
+    }
     if (action === 'next' || action === 'submit') {
       if (packet.ok !== true) return stop('validation');
       if (action === 'next') {
@@ -235,6 +264,7 @@
     if (command === 'inspect') {
       pending = item;
       if (!item.el) return item;
+      if (item.action === 'identify') return { action: item.action, descriptor: item.descriptor };
       return { action: item.action, field: item.field, layout: mark(item.el) };
     }
     const original = pending;
@@ -246,6 +276,7 @@
       item.el !== original.el ||
       item.field !== original.field ||
       item.action !== original.action ||
+      JSON.stringify(item.descriptor) !== JSON.stringify(original.descriptor) ||
       item.signature !== original.signature
     )
       return stop('conflict');

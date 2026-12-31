@@ -1,7 +1,7 @@
 import { smartEntry, smartEntrySelector, smartForms, smartFailure } from './smart.js';
 import { allowed } from './access.js';
 export { allowed } from './access.js';
-import { remembered } from '../shared/answers.js';
+import { fieldResolver, fieldDescriptor } from './fieldHelp.js';
 import { chromium, type Page } from 'playwright-core';
 import { platformApplication } from './bpceForm.js';
 import type { Choices } from '../shared/bpce.js';
@@ -26,6 +26,8 @@ export type Packet = {
   guard?: (phase: string) => void;
   live?: Tracker;
   resume?: boolean;
+  fallback?: boolean;
+  resolveField?: ReturnType<typeof fieldResolver>;
 };
 export type Outcome = {
   reason: string;
@@ -153,24 +155,32 @@ async function fill(page: Page, p: Packet) {
       ))
   )
     return { count, reason: 'conflict' };
-  const classify = (field: { attrs: string[]; type: string }) => {
-    const standard = globalThis.classifyFlowField(field.attrs, field.type);
-    if (!['optional', 'unknown'].includes(standard)) return standard;
-    const saved = remembered(field.attrs, field.type);
-    if (saved && p.profile.answers?.[saved]) {
-      values[saved] = p.profile.answers[saved]!;
-      return saved;
-    }
-    return standard;
-  };
+  const resolveField = (p.resolveField ??= fieldResolver(p.profile.answers));
   const fields = await inspect(page);
   if (!fields.length) return { count, reason: 'ambiguous' };
   const action = await page.locator(root).evaluate((e) => (e as HTMLFormElement).action);
   if (!sameReference(action, p.url, p.uuid) || (p.guard && !allowed(action)))
     return { count, reason: 'destination' };
+  const keys: string[] = [];
+  for (const field of fields) {
+    const meta = fieldDescriptor.safeParse({ attrs: field.attrs, type: field.type });
+    const key = meta.success
+      ? await resolveField(meta.data)
+      : globalThis.classifyFlowField(field.attrs, field.type);
+    if (p.profile.answers && Object.hasOwn(p.profile.answers, key))
+      values[key] = p.profile.answers[key as keyof typeof p.profile.answers]!;
+    keys.push(key);
+  }
+  // An asynchronous label lookup must not authorize a changed form.
+  if (
+    !safe(page, p) ||
+    JSON.stringify(await inspect(page)) !== JSON.stringify(fields) ||
+    (await page.locator(root).evaluate((e) => (e as HTMLFormElement).action)) !== action
+  )
+    return { count, reason: 'conflict' };
   const phone = (s: string) => s.replace(/[^+0-9]/g, '').replace(/^00/, '+');
   for (const field of fields) {
-    const key = classify(field);
+    const key = keys[field.index];
     if (
       field.value &&
       field.type !== 'select-one' &&
@@ -181,7 +191,7 @@ async function fill(page: Page, p: Packet) {
   }
   const used = new Set<string>();
   for (const field of fields) {
-    const key = classify(field);
+    const key = keys[field.index];
     const el = page.locator(root + ' [data-flow-index="' + field.index + '"]');
     if (key === 'optional' && !field.required) continue;
     if (['unknown', 'sensitive', 'optional'].includes(key)) {
@@ -418,11 +428,35 @@ export async function advance(page: Page, p: Packet, signal?: AbortSignal) {
           .waitFor({ state: 'attached', timeout: 3500 })
           .catch(() => {});
         if ((await inspect(page)).length) continue;
-        if (smart && seen.has('start')) return halt('smart_form');
+        if (smart && seen.has('start')) {
+          // A blank app shell with no controls can follow a script/network failure.
+          if (
+            p.fallback &&
+            safe(page, p) &&
+            !(await page.locator(challenge + ',input,iframe,form').count()) &&
+            !(await page.locator('body').innerText()).trim()
+          )
+            return halt('smart_connection');
+          return halt('smart_form');
+        }
       }
-      const start = page
-        .locator('a,button')
-        .filter({ hasText: /^(postuler|postuler maintenant|apply now|apply for this job|apply)$/i });
+      const starts = page
+        .locator('a:visible,button:visible')
+        .filter({ hasText: /^\s*(postuler|postuler maintenant|apply now|apply for this job|apply)\s*$/i });
+      // Some portals repeat a single application link in the header and footer.
+      const duplicateLinks = await starts.evaluateAll(
+        (nodes) =>
+          nodes.length > 1 &&
+          nodes.every(
+            (n) =>
+              n instanceof HTMLAnchorElement &&
+              !n.closest('form') &&
+              !n.hasAttribute('download') &&
+              n.getAttribute('aria-disabled') !== 'true' &&
+              n.href === (nodes[0] as HTMLAnchorElement).href,
+          ),
+      );
+      const start = duplicateLinks ? starts.first() : starts;
       if (
         (await start.count()) !== 1 ||
         seen.has('start') ||
@@ -521,7 +555,8 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
     if (!smart) throw e;
     return null;
   });
-  if (smart && !response?.ok()) return { unavailable: true, reason: smartFailure(response?.status()) };
+  if (smart && !response?.ok())
+    return { unavailable: true, reason: response ? smartFailure(response.status()) : 'smart_connection' };
   if (!response?.ok() || !safe(page, p))
     return { reason: response?.status() === 403 ? 'forbidden' : 'destination' };
   opened?.();
@@ -542,7 +577,11 @@ export async function runPage(page: Page, p: Packet, auto: boolean): Promise<Out
   }
   const result = await advance(page, p);
   if ('message' in result) {
-    if (['smart_denied', 'smart_limit', 'smart_closed', 'smart_unavailable'].includes(result.reason))
+    if (
+      ['smart_denied', 'smart_limit', 'smart_closed', 'smart_unavailable', 'smart_connection'].includes(
+        result.reason,
+      )
+    )
       return { unavailable: true, reason: result.reason };
     if (
       !p.resume ||
@@ -646,6 +685,9 @@ export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
     );
     page = await (await launch).newPage({ serviceWorkers: 'block' });
     active.set(ref.api, page);
+  } catch (e) {
+    if (p.fallback) return { reason: 'smart_connection', unavailable: true };
+    throw e;
   } finally {
     opening.delete(ref.api);
   }
@@ -659,13 +701,20 @@ export async function openWeb(p: Packet, auto: boolean): Promise<Outcome> {
   });
   try {
     p.guard('open');
+    let blocked = false;
     await page.context().route('**/*', (route) => {
       const req = route.request();
-      if (req.isNavigationRequest() && (!sameReference(req.url(), p.url, p.uuid) || !allowed(req.url())))
+      if (req.isNavigationRequest() && (!sameReference(req.url(), p.url, p.uuid) || !allowed(req.url()))) {
+        blocked = true;
         return route.abort();
+      }
       return route.fallback();
     });
     const result = await runPage(page, p, auto);
+    if (blocked && result.reason === 'smart_connection') {
+      await page.close().catch(() => {});
+      return { reason: 'smart_destination', unavailable: true };
+    }
     if (result.confirmed || result.unavailable) await page.close().catch(() => {});
     return result;
   } finally {

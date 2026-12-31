@@ -10,7 +10,15 @@ export type Answers = Partial<Record<keyof typeof answerNames, string>>;
 export function remembered(attrs: string[], type: string): keyof Answers | '' {
   if (!['text', 'url', 'date'].includes(type)) return '';
   const parts = attrs
-    .map((s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[-_*]/g, ' ').trim())
+    .map((s) =>
+      s
+        .normalize('NFD')
+        .replace(/\p{M}/gu, '')
+        .toLowerCase()
+        .replace(/^urls\[([a-z]+)\]$/, '$1')
+        .replace(/[-_*]/g, ' ')
+        .trim(),
+    )
     .filter(Boolean);
   if (
     /consent|agree|accept|refus|news|visa|salary|salaire|handicap|national|gender|genre|autorisation|employeur|recruit|ancien|previous|captcha|password|contrat|adresse mail|e ?mail/.test(

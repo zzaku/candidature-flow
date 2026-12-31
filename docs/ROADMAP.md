@@ -18,7 +18,7 @@ La recette vérifie deux parcours Chrome interceptés au même moment, le change
 
 ## Extension et profil Chrome habituel
 
-La recette `npm run test:extension` charge l’extension MV3 dans un profil temporaire avec des requêtes interceptées. Elle vérifie la connexion de l’interface, le choix explicite du navigateur, un refus 403 suivi d’un formulaire fictif en deux étapes avec CV et réception confirmée, un consentement laissé vide et un CAPTCHA. La recette serveur couvre les adresses, la révocation, l’ordre des actions, le CV et la perte de connexion après le clic. La disponibilité du portail et la structure des formulaires dans le compte du candidat restent à vérifier lors de ses démarches.
+La recette `npm run test:extension` charge l’extension MV3 dans un profil temporaire avec des requêtes interceptées. Elle vérifie la connexion de l’interface, le choix explicite du navigateur, un refus 403 suivi d’un formulaire fictif en deux étapes avec CV et réception confirmée, un consentement laissé vide et un CAPTCHA. La recette serveur couvre les adresses, la révocation, l’ordre des actions, le CV et la perte de connexion après le clic. Le test du relais vérifie une panne avant saisie, le refus sans nouvelle tentative, la récupération du code postal et le maintien du dernier clic manuel sans autorisation. La compatibilité avec chaque formulaire reste dépendante des champs, des questions de l’employeur et des contrôles du portail.
 
 ## Recherche et suivi
 

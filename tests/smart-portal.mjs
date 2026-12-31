@@ -5,7 +5,7 @@ const uuid = (id) => 'aaaaaaaa-aaaa-4444-aaaa-000000000' + id;
 const endpoint = (id) => org + '/oneclick-ui/company/Example/publication/' + uuid(id) + '?dcr_ci=Example';
 globalThis.fetch = async (input) => {
   const id = String(input).match(
-    /^https:\/\/api\.smartrecruiters\.com\/v1\/companies\/Example\/postings\/(50[1-5])$/,
+    /^https:\/\/api\.smartrecruiters\.com\/v1\/companies\/Example\/postings\/(50[1-6])$/,
   )?.[1];
   if (!id) throw Error('offline');
   return Response.json({ id, uuid: uuid(id), name: 'Poste' });
@@ -19,6 +19,8 @@ chromium.launch = async (options) => {
     await page.context().route('**/*', (route) => {
       const request = route.request(),
         url = request.url();
+      if (url === org + '/Example/505') return route.abort('connectionfailed');
+      if (url === org + '/Example/506') return route.fulfill({ status: 403, body: 'Accès refusé' });
       for (const id of ['501', '502', '503', '504']) {
         const href = endpoint(id);
         if (url === org + '/Example/' + id) {

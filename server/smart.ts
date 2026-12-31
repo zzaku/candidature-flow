@@ -82,6 +82,6 @@ export async function smartEntry(
     if (page.url() !== href || !permitted(href)) return 'smart_destination';
     return 'opened';
   } catch {
-    return 'smart_unavailable';
+    return 'smart_connection';
   }
 }

@@ -34,7 +34,7 @@ Pour un lot web, sélectionne plusieurs dossiers prêts dans **Mes candidatures*
 
 Dans le profil Chrome de ton choix, ouvre `chrome://extensions`. Active le mode développeur puis charge le dossier `extension/` du projet avec **Charger l’extension non empaquetée**. Pour une installation existante, actualise l’extension et vérifie ses nouveaux accès. Recharge CandidatureFlow à l’adresse habituelle et vérifie **Configuration → Extension connectée**.
 
-Dans **Mes candidatures → Enchaîner les sites**, coche **Utiliser mon Chrome habituel avec l’extension** pour les offres vérifiées. Coche séparément **Envoyer automatiquement après validation du lot** si tu souhaites autoriser le dernier clic. Garde l’onglet de l’application ouvert. Chaque formulaire accessible s’ouvre dans un nouvel onglet du même profil. Si le site refuse toujours l’accès, le traitement passe au dossier suivant. [Parcours et limites](docs/SESSIONS.md#ouvrir-les-formulaires-smartrecruiters).
+Dans **Mes candidatures → Enchaîner les sites**, vérifie les offres puis coche **Envoyer automatiquement après validation du lot** si tu souhaites autoriser le dernier clic. Garde l’onglet de l’application ouvert. Le récapitulatif indique les formulaires SmartRecruiters pour lesquels l’extension connectée prend le relais en cas de panne technique avant la saisie. Pour démarrer immédiatement dans le profil courant, coche **Utiliser mon Chrome habituel avec l’extension dès le départ**. Un refus du site arrête uniquement le dossier concerné. Aucun import de profil ou de PDF dans l’extension n’est nécessaire pour un lot. [Parcours et limites](docs/SESSIONS.md#ouvrir-les-formulaires-smartrecruiters).
 
 ## Recherche et préparation
 

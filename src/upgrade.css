@@ -245,3 +245,18 @@ dialog.review::backdrop {
   line-height: 1.55;
   margin-top: 8px;
 }
+
+.web-advanced {
+  color: #314674;
+  font-size: 13px;
+}
+.web-advanced summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.web-advanced label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin-top: 8px;
+}

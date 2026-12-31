@@ -1,3 +1,63 @@
+// For a linked dossier only the public reference is sent to the local UI.
+// The popup never receives the candidate's documents or campaign tickets.
+async function connectedPanel() {
+  const button = document.getElementById('reviewOffer');
+  const state = document.getElementById('batchState');
+  const hint = document.getElementById('batchHint');
+  const toggle = document.getElementById('showManual');
+  const manual = document.getElementById('manual');
+  toggle.onclick = () => {
+    manual.hidden = !manual.hidden;
+    toggle.setAttribute('aria-expanded', String(!manual.hidden));
+  };
+  function offline() {
+    state.textContent = 'Application à connecter';
+    hint.textContent =
+      'Ouvre CandidatureFlow dans ce profil Chrome et garde l’onglet ouvert. Si nécessaire, recharge la page.';
+    button.textContent = 'Ouvrir CandidatureFlow';
+    button.onclick = () => chrome.tabs.create({ url: 'http://127.0.0.1:5173/' });
+  }
+  try {
+    const { appTab } = await chrome.storage.session.get('appTab');
+    if (!appTab || !(await chrome.tabs.sendMessage(appTab, { type: 'flowStatus' }))) return offline();
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const u = new URL(tab?.url || 'about:blank');
+    const supported =
+      u.protocol === 'https:' &&
+      !u.port &&
+      !u.username &&
+      !u.password &&
+      [
+        'jobs.smartrecruiters.com',
+        'jobs.lever.co',
+        'boards.greenhouse.io',
+        'job-boards.greenhouse.io',
+      ].includes(u.hostname);
+    state.textContent = 'Extension connectée';
+    hint.textContent =
+      'Dès que tu valides un lot, le profil, le CV et chaque lettre sont repris automatiquement. Tu peux fermer ce panneau.';
+    button.textContent = supported ? 'Retrouver et vérifier ce dossier' : 'Voir mes candidatures';
+    button.onclick = async () => {
+      try {
+        if (
+          !(await chrome.tabs.sendMessage(appTab, {
+            type: 'flowReview',
+            url: supported ? u.origin + u.pathname : '',
+          }))
+        )
+          return offline();
+        const focused = await chrome.tabs.update(appTab, { active: true });
+        await chrome.windows.update(focused.windowId, { focused: true });
+        window.close();
+      } catch {
+        offline();
+      }
+    };
+  } catch {
+    offline();
+  }
+}
+connectedPanel();
 const profileFile = document.getElementById('profileFile');
 const profileState = document.getElementById('profileState');
 const letterInput = document.getElementById('letter');

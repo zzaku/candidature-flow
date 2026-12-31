@@ -21,3 +21,9 @@ button:hover { background: #3155e7; }
 .collect button:disabled {opacity:.55;cursor:default}
 #clearOffers {color:#364e95;background:#ecf0ff}
 .batch { background:#e9efff; color:#264179; padding:11px; border-radius:8px; line-height:1.5 }
+
+.batch {margin-top:14px;border:1px solid #d5e0ff}
+.batch strong {font-size:13px;color:#213e92}
+.batch p {margin:6px 0 0}
+#showManual {margin:0;background:transparent;color:#3650a1;padding:6px}
+#manual {border-top:1px solid #dfe5f5;margin-top:8px}

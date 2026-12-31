@@ -680,7 +680,14 @@ function App() {
       return changed ? next : current;
     });
   }, [queue]);
-  type Contact = { email: string; apply: string; closed: boolean; auto?: boolean; failed?: boolean };
+  type Contact = {
+    uuid?: string;
+    email: string;
+    apply: string;
+    closed: boolean;
+    auto?: boolean;
+    failed?: boolean;
+  };
   const [permissionEpoch, refreshPermissions] = useState(0);
   const [review, setReview] = useState<Review>();
   function changed() {
@@ -800,7 +807,7 @@ function App() {
     (!!chromeClient && posting(a.offerUrl)?.api.startsWith('https://api.smartrecruiters.com/'));
   const requiresReview = webTargets.some(needsSiteReview);
   useEffect(() => setAutoBatch(false), [selectedIds]);
-  async function checkSites(targets: Application[], automatic = false) {
+  async function checkSites(targets: Application[], automatic = false, forceReview = false) {
     if (webBusy || !targets.length) return;
     setWebBusy(targets[0].id);
     try {
@@ -808,6 +815,7 @@ function App() {
       const data: Review = await post('/api/preflight', { ids: targets.map((a) => a.id), revision });
       if (data.results.length !== targets.length) throw Error('Sélection à actualiser.');
       if (
+        forceReview ||
         data.missing.length ||
         data.results.some((r) => !r.eligible || r.urls.length) ||
         targets.some((a) => a.manual || needsSiteReview(a))
@@ -853,7 +861,7 @@ function App() {
           a.position +
           ' · ' +
           new URL(a.offerUrl).hostname +
-          (chrome?.targets.has(a.id) ? ' · mon Chrome' : '') +
+          (chrome?.targets.has(a.id) ? (chrome.fallback ? ' · extension en secours' : ' · mon Chrome') : '') +
           (automatic.has(a.id) ? ' (envoi automatique)' : ' (validation finale manuelle)'),
       )
       .join('\n');
@@ -864,7 +872,7 @@ function App() {
           ' dossier(s), jusqu’à ' +
           parallel +
           ' à la fois ?\nLes sites pourront recevoir tes coordonnées, ton CV et chaque lettre dès le préremplissage et le passage aux étapes suivantes.\n' +
-          (resume && chosen.some((a) => !chrome?.targets.has(a.id))
+          (resume && chosen.some((a) => chrome?.fallback || !chrome?.targets.has(a.id))
             ? 'Dans les sessions isolées, en cas de blocage, le préremplissage pourra reprendre une fois sur la nouvelle étape pendant 60 secondes.\n'
             : '') +
           (bpce
@@ -897,10 +905,10 @@ function App() {
           candidateName: profile.name,
           url: a.offerUrl,
           letter: a.letter,
-          resume: resume && !chrome?.targets.has(a.id),
+          resume: resume && (!!chrome?.fallback || !chrome?.targets.has(a.id)),
           auto: automatic.has(a.id),
           chrome: chrome?.targets.has(a.id)
-            ? { client: chrome.client, target: chrome.targets.get(a.id) }
+            ? { fallback: chrome.fallback, client: chrome.client, target: chrome.targets.get(a.id) }
             : undefined,
           bpce: automatic.has(a.id) && bpceForm(a.offerUrl) ? bpce?.choices : undefined,
         })),
@@ -918,6 +926,40 @@ function App() {
       setAutoBatch(false);
     }
   }
+  // A shortcut from the extension can only open the standard review. It cannot
+  // supply a dossier, choose an employer or start a campaign on its own.
+  useEffect(() => {
+    function reviewTab(event: Event) {
+      if (webBusy || review || !chromeClient) return;
+      const link = (event as CustomEvent).detail;
+      if (typeof link !== 'string') return;
+      setView('applications');
+      if (!link) return;
+      const ref = posting(link);
+      const matches = applications.filter((a) => {
+        const job = posting(a.offerUrl);
+        if (!job) return false;
+        if (ref) return ref.api === job.api;
+        const uuid = contacts[a.offerUrl]?.uuid;
+        if (!uuid || !job.api.startsWith('https://api.smartrecruiters.com/')) return false;
+        const company = new URL(a.offerUrl).pathname.split('/')[1];
+        const target =
+          'https://jobs.smartrecruiters.com/oneclick-ui/company/' + company + '/publication/' + uuid;
+        return link === target || link === target + '?dcr_ci=' + company;
+      });
+      if (matches.length !== 1 || !siteReady(matches[0])) {
+        setNotice({
+          type: 'info',
+          text: 'Aucun dossier unique prêt pour cette page. Vérifie tes candidatures et les tentatives dans Sessions.',
+        });
+        return;
+      }
+      setSelectedIds([matches[0].id]);
+      void checkSites(matches, false, true);
+    }
+    window.addEventListener('flowReview', reviewTab);
+    return () => window.removeEventListener('flowReview', reviewTab);
+  });
   function applyWeb(a: Application, auto = false) {
     if (a.kind === 'offer' && posting(a.offerUrl) && (siteReady(a) || ready(a))) return checkSites([a], auto);
     const link = siteUrl(a);
@@ -1710,15 +1752,18 @@ function App() {
                             </select>
                           </label>
                         )}
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={resume}
-                            onChange={(e) => enableResume(e.target.checked)}
-                          />
-                          Reprendre la saisie après mon intervention (60 s)
-                          {chromeClient ? ' · sessions isolées' : ''}
-                        </label>
+                        <details className="web-advanced">
+                          <summary>Options de reprise</summary>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={resume}
+                              onChange={(e) => enableResume(e.target.checked)}
+                            />
+                            Reprendre la saisie après mon intervention (60 s)
+                            {chromeClient ? ' · sessions isolées' : ''}
+                          </label>
+                        </details>
                         {!requiresReview && authorized.length > 0 && (
                           <label>
                             <input
@@ -1738,7 +1783,12 @@ function App() {
                         </button>
                         {requiresReview ? (
                           <small>
-                            Choisis le dépôt automatique ou le préremplissage dans la vérification du lot.
+                            {chromeClient &&
+                            webTargets.some((a) =>
+                              posting(a.offerUrl)?.api.startsWith('https://api.smartrecruiters.com/'),
+                            )
+                              ? 'SmartRecruiters · extension en secours. Valide l’envoi à l’étape suivante.'
+                              : 'Valide le mode d’envoi à l’étape suivante.'}
                           </small>
                         ) : (
                           !authorized.length && (
@@ -2159,13 +2209,13 @@ function App() {
                   </div>
                   <h3>Assistant de formulaire Chrome</h3>
                   <p>
-                    Dans « Enchaîner les sites », choisis ton Chrome pour les formulaires SmartRecruiters
-                    compatibles. Le préremplissage utilise le CV et la lettre du lot. L’envoi automatique
-                    demande une autorisation distincte.
+                    L’extension prend le relais si le navigateur isolé échoue à l’ouverture d’un formulaire
+                    SmartRecruiters compatible. Valide le lot une seule fois. Le profil, le CV et les lettres
+                    sont déjà liés aux dossiers.
                   </p>
                   <div className="setting-hint">
                     {chromeClient ? (
-                      'Garde cet onglet ouvert pendant le traitement. Le bouton de préremplissage manuel de l’extension reste disponible sur les autres sites.'
+                      'Garde cet onglet ouvert. Aucune importation dans l’extension n’est nécessaire pour un lot.'
                     ) : (
                       <>
                         Dans <code>chrome://extensions</code>, active le mode développeur. Charge le dossier{' '}

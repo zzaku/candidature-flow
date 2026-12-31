@@ -14,7 +14,13 @@ const trusted = (sender) =>
   new URL(sender.url).origin === sender.origin;
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.type === 'flowReady' && trusted(sender)) {
-    chrome.permissions.contains({ origins: [host + '/*'] }).then(reply);
+    chrome.permissions
+      .contains({ origins: [host + '/*'] })
+      .then(async (allowed) => {
+        if (allowed) await chrome.storage.session.set({ appTab: sender.tab.id });
+        reply(allowed);
+      })
+      .catch(() => reply(false));
     return true;
   }
 });
@@ -103,8 +109,9 @@ chrome.runtime.onConnect.addListener((port) => {
       release = resolve;
     });
     try {
+      const ack = await ask({ action: 'start' });
       await previous;
-      if (disconnected) return;
+      if (disconnected || !ack.ok) return;
       const tab = await chrome.tabs.create({
         url: 'about:blank',
         windowId: port.sender.tab.windowId,

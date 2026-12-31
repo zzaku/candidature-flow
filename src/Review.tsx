@@ -15,7 +15,7 @@ export function useChromeClient() {
   return useSyncExternalStore(listenForChrome, () => document.documentElement.dataset.flowChrome);
 }
 
-export type ChromeBatch = { client: string; targets: Map<string, string> };
+export type ChromeBatch = { fallback: boolean; client: string; targets: Map<string, string> };
 export type Check = {
   chromeTarget?: string;
   id: string;
@@ -119,8 +119,8 @@ export function SiteReview({
         selected.map((r) => r.a),
         automatic ? selected.filter((r) => r.auto).map((r) => r.id) : [],
         approval,
-        personal && client && smart.length
-          ? { client, targets: new Map(smart.map((r) => [r.id, r.chromeTarget!])) }
+        client && smart.length
+          ? { client, fallback: !personal, targets: new Map(smart.map((r) => [r.id, r.chromeTarget!])) }
           : undefined,
       );
       close();
@@ -250,12 +250,12 @@ export function SiteReview({
                       disabled={busy}
                       onChange={(e) => setPersonal(e.target.checked ? client : undefined)}
                     />
-                    Utiliser mon Chrome habituel avec l’extension
+                    Utiliser mon Chrome habituel avec l’extension dès le départ
                   </label>
                   <p>
                     {personal === client
                       ? 'Garde cet onglet ouvert. Chaque formulaire s’ouvrira dans un nouvel onglet de ce profil Chrome. Vérifie le compte connecté.'
-                      : 'Par défaut, chaque formulaire s’ouvre dans une session Chrome isolée.'}
+                      : 'Le lot démarre en session isolée. Si le navigateur ne peut pas ouvrir le formulaire avant la saisie, l’extension prend le relais dans ton Chrome. Garde cet onglet ouvert.'}
                   </p>
                 </>
               ) : (
@@ -276,13 +276,13 @@ export function SiteReview({
                     className="button button-outline"
                     onClick={() => setPersonal(undefined)}
                   >
-                    Utiliser une session isolée
+                    Revenir au mode automatique
                   </button>
                 </p>
               )}
               <small>
-                Un refus d’accès arrête uniquement le dossier concerné. Sans autorisation d’envoi, tu gardes
-                le dernier clic.
+                Le profil, le CV et la lettre viennent du lot. Aucune ressaisie dans l’extension. Un refus du
+                site arrête uniquement le dossier concerné.
               </small>
             </section>
           )}
