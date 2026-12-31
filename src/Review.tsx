@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { post } from './Sessions';
 import { answerNames, type Answers } from '../shared/answers';
 import type { Application } from './types';
@@ -7,7 +7,23 @@ import type { Choices, Preview } from '../shared/bpce';
 import { siteUrl } from '../shared/contact';
 import './upgrade.css';
 
-export type Check = { id: string; auto: boolean; eligible: boolean; urls: string[]; reason: string };
+function listenForChrome(refresh: () => void) {
+  window.addEventListener('flowChrome', refresh);
+  return () => window.removeEventListener('flowChrome', refresh);
+}
+export function useChromeClient() {
+  return useSyncExternalStore(listenForChrome, () => document.documentElement.dataset.flowChrome);
+}
+
+export type ChromeBatch = { fallback: boolean; client: string; targets: Map<string, string> };
+export type Check = {
+  chromeTarget?: string;
+  id: string;
+  auto: boolean;
+  eligible: boolean;
+  urls: string[];
+  reason: string;
+};
 export type Review = { results: Check[]; missing: string[]; targets: Application[]; revision: string };
 export function SiteReview({
   review,
@@ -22,6 +38,8 @@ export function SiteReview({
     rows: Application[],
     automated: string[],
     bpce?: { requestId: string; choices: Choices },
+    chrome?: ChromeBatch,
+    reuseNotice?: boolean,
   ) => Promise<void>;
   mark: (id: string) => void;
   changed: () => void;
@@ -45,12 +63,19 @@ export function SiteReview({
   const selected = rows.filter((r) => r.eligible && !omit.includes(r.id));
   const urls = [...new Set(selected.flatMap((r) => r.urls))];
   const platforms = selected.filter((r) => r.auto && bpceForm(r.a.offerUrl));
+  const smart = selected.filter((r) => r.chromeTarget);
+  const client = useChromeClient();
+  const [personal, setPersonal] = useState<string>();
+  const disconnected = !!personal && client !== personal;
+
   const [preview, show] = useState<Preview>();
   const [title, setTitle] = useState<Choices['title'] | ''>('');
+  const [reuseNotice, setReuseNotice] = useState(false);
   const [accepted, accept] = useState(false);
   const [future, choose] = useState('');
   function resetChoices() {
     show(undefined);
+    setReuseNotice(false);
     accept(false);
     choose('');
     setTitle('');
@@ -91,10 +116,16 @@ export function SiteReview({
         await post('/api/permissions', { urls, enable: true, confirmed: true });
         changed();
       }
+      if (personal && (disconnected || personal !== document.documentElement.dataset.flowChrome))
+        throw Error('Connexion à Chrome interrompue. Vérifie le lot à nouveau.');
       await launch(
         selected.map((r) => r.a),
         automatic ? selected.filter((r) => r.auto).map((r) => r.id) : [],
         approval,
+        client && smart.length
+          ? { client, fallback: !personal, targets: new Map(smart.map((r) => [r.id, r.chromeTarget!])) }
+          : undefined,
+        automatic && smart.length > 1 && reuseNotice,
       );
       close();
     } catch (e) {
@@ -209,6 +240,62 @@ export function SiteReview({
               </article>
             ))}
           </div>
+          {!!smart.length && (
+            <section className="chrome-choice">
+              <h3>
+                SmartRecruiters · {smart.length} {smart.length === 1 ? 'offre' : 'offres'}
+              </h3>
+              {client ? (
+                <>
+                  {!document.documentElement.dataset.flowChromeVersion && (
+                    <p role="alert">
+                      Ancienne extension détectée. Pour activer les formulaires en plusieurs étapes, actualise
+                      CandidatureFlow dans <code>chrome://extensions</code> puis recharge cette page.
+                    </p>
+                  )}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={client === personal}
+                      disabled={busy}
+                      onChange={(e) => setPersonal(e.target.checked ? client : undefined)}
+                    />
+                    Utiliser mon Chrome habituel avec l’extension dès le départ
+                  </label>
+                  <p>
+                    {personal === client
+                      ? 'Garde cet onglet ouvert. Chaque formulaire s’ouvrira dans un nouvel onglet de ce profil Chrome. Vérifie le compte connecté.'
+                      : 'Le lot démarre en session isolée. Si le navigateur ne peut pas ouvrir le formulaire avant la saisie, l’extension prend le relais dans ton Chrome. Garde cet onglet ouvert.'}
+                  </p>
+                </>
+              ) : (
+                <details>
+                  <summary>Utiliser mon Chrome habituel · extension non connectée</summary>
+                  <p>
+                    Dans Chrome, ouvre <code>chrome://extensions</code>. Active le mode développeur, puis
+                    charge le dossier <code>extension</code> du projet ou actualise l’extension existante.
+                    Vérifie les accès demandés et recharge cette page.
+                  </p>
+                </details>
+              )}
+              {disconnected && (
+                <p role="alert">
+                  La connexion à Chrome a changé. Reconnecte l’extension et confirme ton choix ou{' '}
+                  <button
+                    type="button"
+                    className="button button-outline"
+                    onClick={() => setPersonal(undefined)}
+                  >
+                    Revenir au mode automatique
+                  </button>
+                </p>
+              )}
+              <small>
+                Le profil, le CV et la lettre viennent du lot. Aucune ressaisie dans l’extension. Un refus du
+                site arrête uniquement le dossier concerné.
+              </small>
+            </section>
+          )}
           {selected.some((r) => r.auto) && (
             <label className="inline-check">
               <input
@@ -222,6 +309,29 @@ export function SiteReview({
               />{' '}
               Envoyer automatiquement après validation du lot ({selected.filter((r) => r.auto).length})
             </label>
+          )}
+          {automatic && smart.length > 0 && (
+            <section className="chrome-choice">
+              <strong>Questions obligatoires sur SmartRecruiters</strong>
+              <p>
+                Si une réponse manque, complète le champ indiqué dans Chrome. Pendant 60 secondes, la saisie
+                reprend seule après ton choix, jusqu’à l’envoi. Laisse les boutons Suivant et Envoyer à
+                l’application.
+              </p>
+              {smart.length > 1 && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={reuseNotice}
+                    disabled={busy}
+                    onChange={(e) => setReuseNotice(e.target.checked)}
+                  />
+                  Réutiliser dans ce lot mon accord donné dans Chrome pour la même notice obligatoire du même
+                  employeur, si le texte et le lien sont identiques. Les SMS et les futures offres restent à
+                  mon choix.
+                </label>
+              )}
+            </section>
           )}
           {needChoices && (
             <section className="bpce-decisions">
@@ -302,7 +412,13 @@ export function SiteReview({
             </button>
             <button
               className="button button-primary"
-              disabled={busy || !selected.length || !!review.missing.length || (needChoices && !approval)}
+              disabled={
+                busy ||
+                disconnected ||
+                !selected.length ||
+                !!review.missing.length ||
+                (needChoices && !approval)
+              }
               onClick={run}
             >
               {urls.length ? 'Autoriser et continuer' : 'Continuer'} ({selected.length})
@@ -368,7 +484,7 @@ export function AnswerBook({ value = {}, save }: { value?: Answers; save: (v: An
       <summary>Mes réponses de formulaire ({Object.values(value).filter(Boolean).length})</summary>
       <p>
         Seules les réponses validées seront réutilisées sur les sites autorisés. Efface une valeur puis valide
-        pour la retirer. Les cases de consentement restent manuelles.
+        pour la retirer. Tu gardes la main sur les choix de confidentialité.
       </p>
       <form
         onSubmit={(e) => {

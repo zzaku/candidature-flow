@@ -9,6 +9,11 @@
 <body>
   <main>
     <header><span class="mark">CF</span><div><strong>CandidatureFlow</strong><small>ASSISTANT FORMULAIRE</small></div></header>
+    <section class="batch">
+      <strong id="batchState">Connexion à CandidatureFlow…</strong>
+      <p id="batchHint">Les lots validés utilisent automatiquement ton profil, le CV et la lettre du dossier.</p>
+      <button id="reviewOffer">Ouvrir CandidatureFlow</button>
+    </section>
     <details class="collect">
       <summary>Garder une offre pour la recherche</summary>
       <p>Sur Indeed, Welcome to the Jungle ou une autre page d’offre, vérifie le lien et le titre de l’onglet. La sélection reste sur cet appareil.</p>
@@ -22,6 +27,8 @@
       <p id="offerStatus" role="status"></p>
       <small>Importe le CSV dans Recherche → Gérer les portails et importer des offres.</small>
     </details>
+    <button id="showManual" aria-expanded="false" aria-controls="manual">Préremplissage hors application</button>
+    <section id="manual" hidden>
     <p class="intro">Préremplis les champs courants du site carrière ouvert dans l’onglet actif.</p>
     <label class="upload-label" for="profileFile">Importer le profil JSON exporté depuis l’application</label>
     <input id="profileFile" type="file" accept="application/json,.json" />
@@ -32,8 +39,9 @@
     <label>Lettre PDF<input type="file" id="cover" accept=".pdf"/></label>
     <p>Les fichiers choisis sont transmis au site actif dès le préremplissage. Relance cette action à chaque étape.</p>
     <button id="fillButton">Préremplir cette page</button>
-    <p class="warning">L’extension ne clique jamais sur « Envoyer » et ne contourne ni captcha ni contrôle anti-robot. Vérifie chaque champ avant de valider.</p>
+    <p class="warning">Le bouton de préremplissage ne déclenche aucun envoi. Seul un lot explicitement autorisé dans l’application peut être soumis automatiquement. Vérifie chaque champ avant de valider.</p>
     <div id="result" role="status"></div>
+    </section>
   </main>
   <script src="popup.js"></script>
 </body>

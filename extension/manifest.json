@@ -1,11 +1,39 @@
 {
   "manifest_version": 3,
   "name": "CandidatureFlow — Assistant de formulaire",
-  "version": "1.1.0",
-  "description": "Préremplit les champs courants d’un formulaire de candidature. Ne soumet jamais le formulaire.",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "version": "1.4.0",
+  "description": "Préremplissage manuel et traitement des lots SmartRecruiters validés dans CandidatureFlow.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "webRequest"
+  ],
   "action": {
     "default_title": "Préremplir une candidature",
     "default_popup": "popup.html"
-  }
+  },
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "host_permissions": [
+    "https://jobs.smartrecruiters.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "include_globs": [
+        "http://127.0.0.1:5173/*",
+        "http://127.0.0.1:8787/*",
+        "http://localhost:5173/*",
+        "http://localhost:8787/*"
+      ],
+      "js": [
+        "bridge.js"
+      ]
+    }
+  ]
 }

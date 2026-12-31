@@ -94,6 +94,7 @@ export async function inspectOffer(a: Application) {
       id: a.id,
       eligible: true,
       auto: !bpce || !!actual,
+      chromeTarget: smartForms(url, info.uuid)[1],
       reason: actual
         ? 'BPCE · envoi automatique disponible après tes choix'
         : bpce

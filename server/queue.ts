@@ -1,11 +1,14 @@
+import { batchChoices } from './smartChoices.js';
 import { z } from 'zod';
 import type { Express } from 'express';
 import { randomUUID } from 'node:crypto';
 import { db, documentVersion, hash, transaction, workspace, sync } from './store.js';
 import { verifiedBPCE } from './bpce.js';
+import { chromeSelection, connected } from './chrome.js';
 import { bpceChoices } from '../shared/bpce.js';
 import { reviewed } from './bpceNotices.js';
 import { allowed } from './access.js';
+import { identity as offerIdentity } from '../shared/identity.js';
 import { posting, bpceId, bpceForm } from '../shared/posting.js';
 import { refused, validEmail } from '../shared/contact.js';
 import type { CandidateProfile, Application } from '../src/types.js';
@@ -40,13 +43,16 @@ const message = z.object({
   url: z.string().max(2000).default(''),
   resume: z.boolean().default(false),
   auto: z.boolean().default(false),
+  reuseNotice: z.boolean().optional(),
   bpce: bpceChoices.optional(),
+  chrome: chromeSelection.optional(),
   followup: z.number().int().positive().optional(),
   validated: z.boolean().default(false),
   channel: z.enum(['smtp', 'web']).optional(),
   deadline: z.number().optional(),
 });
 export type Message = z.infer<typeof message> & {
+  choices?: ReturnType<typeof batchChoices>;
   profile: CandidateProfile;
   snapshot: string;
   detected?: boolean;
@@ -171,6 +177,17 @@ function eligible(
     (a.position && !fold(m.letter).includes(fold(a.position)))
   )
     return 'letter_review';
+  if (m.chrome) {
+    if (
+      mode !== 'web' ||
+      !posting(m.url) ||
+      new URL(m.url).hostname !== 'jobs.smartrecruiters.com' ||
+      !allowed(m.url) ||
+      !allowed(m.chrome.target)
+    )
+      return 'destination';
+    if (!m.chrome.fallback && !connected(m.chrome.client)) return 'chrome_lost';
+  }
   if (bpceId(m.url)) {
     const ad = verifiedBPCE(m.url, a.reference);
     const actual = bpceForm(m.url);
@@ -448,6 +465,8 @@ export function worker(
     const id = row.id,
       live = row.mode === 'web' ? track(id) : undefined,
       m: Message = JSON.parse(row.payload);
+    if (row.mode === 'web' && m.auto && m.reuseNotice)
+      m.choices = batchChoices(row.campaign, m.company, m.url);
     function guard(phase: string) {
       transaction(() => {
         const t = task(id),
@@ -475,6 +494,12 @@ export function worker(
             freeze(current.applications.find((a: Application) => a.id === m.id)) !== m.snapshot
           )
             throw new Halt('approval_changed');
+        }
+        if (t.mode === 'web' && m.chrome) {
+          if (!allowed(m.url) || !allowed(m.chrome.target)) throw new Halt('destination');
+          if (phase === 'fallback' && (!m.chrome.fallback || t.exposed || t.committed))
+            throw new Halt('approval_changed');
+          if (phase === 'submit' && (!m.auto || t.committed)) throw new Halt('approval_changed');
         }
         if (t.mode === 'web' && bpceId(m.url)) {
           const form = bpceForm(m.url);
@@ -576,6 +601,39 @@ export function installQueue(app: Express, dispatch: Parameters<typeof worker>[0
         new Set(value.applications.map((a) => a.id)).size !== value.applications.length
       )
         throw Error();
+      // A second tab may have added offers. Only an unchanged local snapshot
+      // may import an exact prefix of new offers, never a modification or deletion.
+      if (
+        req.body.acceptAdditions === true &&
+        !req.body.archive &&
+        req.body.base &&
+        hash(JSON.stringify(value)) === req.body.base
+      ) {
+        const saved = workspace();
+        const extra = (saved?.applications.length ?? 0) - value.applications.length;
+        if (
+          extra > 0 &&
+          !saved.preferences &&
+          hash(JSON.stringify({ profile: saved.profile, applications: saved.applications.slice(extra) })) ===
+            req.body.base
+        ) {
+          const additions: Application[] = saved.applications.slice(0, extra);
+          const known = new Set(value.applications.map((a) => offerIdentity(a.offerUrl)));
+          for (const a of additions) {
+            const key = offerIdentity(a.offerUrl);
+            if (
+              a.kind !== 'offer' ||
+              !key ||
+              known.has(key) ||
+              a.sentAt ||
+              !['ready', 'draft'].includes(a.status)
+            )
+              throw Error();
+            known.add(key);
+          }
+          return void res.json({ additions });
+        }
+      }
       const revision = sync(
         { ...value, applications: value.applications, preferences: req.body.preferences },
         req.body.base,

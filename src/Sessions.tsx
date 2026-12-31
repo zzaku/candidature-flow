@@ -38,13 +38,29 @@ const reasons: Record<string, string> = {
   temporary: 'Erreur temporaire',
   config: 'Configuration incomplète',
   connection: 'Connexion impossible',
+  chrome_timeout:
+    'L’extension n’a pas répondu. Actualise-la dans chrome://extensions et recharge l’application.',
+  smart_connection: 'Le navigateur n’a pas pu ouvrir le formulaire. Aucune saisie effectuée.',
+  chrome_lost:
+    'Extension déconnectée. Garde CandidatureFlow ouvert dans Chrome. Vérifie ton dossier avant de réessayer.',
   smart_denied: 'SmartRecruiters refuse l’accès au formulaire (403 ou 401). Aucun dossier transmis.',
   smart_limit: 'SmartRecruiters limite les accès (429). Aucun dossier transmis.',
-  smart_unavailable: 'Formulaire SmartRecruiters inaccessible avant toute saisie. Vérifie l’annonce.',
+  smart_unavailable: 'SmartRecruiters ne peut pas charger le formulaire. Vérifie le site avant de réessayer.',
   smart_closed: 'Formulaire SmartRecruiters introuvable ou retiré.',
   smart_destination:
     'Lien différent de la publication SmartRecruiters autorisée. Vérifie les adresses du lot.',
   smart_ambiguous: 'Plusieurs liens de candidature différents. Vérifie le poste dans Chrome.',
+  smart_consent:
+    'SmartRecruiters demande ton choix de confidentialité. Lis la notice dans Chrome puis vérifie le dépôt.',
+  smart_review: 'Saisie terminée. Vérifie le récapitulatif et le bouton de dépôt dans Chrome.',
+  smart_city: 'Sélectionne ta ville dans la liste SmartRecruiters puis vérifie le formulaire.',
+  cv_verify:
+    'Le site ne confirme pas la présence du CV validé. Vérifie la pièce jointe dans Chrome avant de poursuivre.',
+  smart_step:
+    'Le passage à la suite n’est pas confirmé. Vérifie les messages du formulaire dans Chrome. Aucun clic répété.',
+  smart_phone: 'Vérifie le numéro et l’indicatif dans Chrome. Le site n’a pas confirmé le numéro français.',
+  smart_required: 'Un champ obligatoire est vide ou refusé. Vérifie le champ signalé dans Chrome.',
+  smart_choice: 'Le site demande une réponse personnelle. Vérifie le choix obligatoire dans Chrome.',
   smart_form: 'La page SmartRecruiters ne présente pas de formulaire reconnu.',
 
   letter_review: 'Vérifie le poste et l’entreprise dans la lettre',
@@ -53,7 +69,6 @@ const reasons: Record<string, string> = {
   stop: 'Arrêt demandé',
   pdf: 'Création du PDF impossible',
   phone: 'Vérifie le numéro français dans Mon profil.',
-  cv_verify: 'Vérifie le CV sur le site. Le fichier joint ne peut pas être contrôlé.',
   choices: 'Vérifie les choix et les notices BPCE dans Chrome.',
   login: 'Identification ou choix personnel requis dans Chrome.',
   unknown_form: 'Formulaire BPCE différent. Vérifie les champs et les pièces dans Chrome.',
@@ -84,7 +99,11 @@ export async function fingerprint(file: File) {
     .map((n) => n.toString(16).padStart(2, '0'))
     .join('');
 }
-export function useSessions(profile: CandidateProfile, applications: Application[]) {
+export function useSessions(
+  profile: CandidateProfile,
+  applications: Application[],
+  setApplications: React.Dispatch<React.SetStateAction<Application[]>>,
+) {
   const [queue, setQueue] = useState<Job[]>([]),
     [quota, setQuota] = useState<Quota>(),
     [issue, setIssue] = useState(''),
@@ -120,11 +139,23 @@ export function useSessions(profile: CandidateProfile, applications: Application
     chain = useRef(Promise.resolve(''));
   const wake = useRef<() => void>(() => {});
   const refreshSoon = useCallback(() => wake.current(), []);
-  function save() {
+  function save(acceptAdditions = false) {
     const run = chain.current
       .catch(() => {})
       .then(async () => {
-        const result = await post('/api/workspace', { profile, applications, base: revision.current });
+        const result = await post('/api/workspace', {
+          profile,
+          applications,
+          base: revision.current,
+          acceptAdditions,
+        });
+        if (acceptAdditions && result.additions?.length) {
+          // The next render persists the combined list and obtains its revision.
+          setApplications((current) =>
+            current === applications ? [...result.additions, ...current] : current,
+          );
+          return '';
+        }
         revision.current = result.revision;
         localStorage.setItem('flow.revision', result.revision);
         setIssue('');
@@ -136,7 +167,7 @@ export function useSessions(profile: CandidateProfile, applications: Application
   useEffect(() => {
     const timer = setTimeout(() => {
       if (profile.name || applications.length || revision.current)
-        void save().catch((e) => setIssue(e.message));
+        void save(true).catch((e) => setIssue(e.message));
     }, 250);
     return () => clearTimeout(timer);
   }, [profile, applications]);

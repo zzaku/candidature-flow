@@ -3,6 +3,7 @@ import { installInbox } from './inbox.js';
 import { installVersions } from './versions.js';
 import { installProviders } from './providers.js';
 import { installAccess, permissions } from './access.js';
+import { installChrome, focusChrome, inChrome } from './chrome.js';
 import { installNotices } from './bpceNotices.js';
 import { installSchedule } from './schedule.js';
 import { installEmployers } from './employers.js';
@@ -197,6 +198,7 @@ app.post('/api/letter.pdf', async (req, res, next) => {
 });
 
 app.post('/api/form/:id', async (req, res) => {
+  if (focusChrome(Number(req.params.id))) return void res.sendStatus(204);
   const row = db.prepare("select payload from tasks where id=? and mode='web'").get(req.params.id);
   if (row?.payload && (await focus(JSON.parse(String(row.payload)).url).catch(() => false)))
     return void res.sendStatus(204);
@@ -248,6 +250,7 @@ app.post('/api/discover', async (req, res, next) => {
 installInbox(app);
 installAccess(app);
 installNotices(app);
+installChrome(app);
 installVersions(app);
 installProviders(app);
 installSchedule(app);
@@ -377,9 +380,15 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
   const info = m.url ? await lookup(m.url, true) : undefined;
   if (info?.closed) fail('CLOSED');
   if (web) {
+    if (m.chrome && !m.chrome.fallback)
+      return live
+        ? inChrome(m, info?.uuid, cv, letterPdf, guard, live)
+        : { state: 'erreur avant transmission', reason: 'chrome_lost' };
+    let exposed = false;
     const result = await openWeb(
       {
         resume: m.resume,
+        choices: m.choices,
         bpce: m.bpce,
         uuid: info?.uuid,
         url: m.url,
@@ -387,11 +396,28 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
         letter,
         cv,
         cover: letterPdf,
-        guard,
+        fallback: m.chrome?.fallback,
+        guard: (phase) => {
+          guard(phase);
+          if (['fill', 'upload', 'next', 'submit', 'manual'].includes(phase)) exposed = true;
+        },
         live,
       },
       m.auto,
     );
+    // Only an isolated browser connection failure before any exposure is eligible.
+    // Access refusals, ambiguous destinations, challenges and uncertain sends are terminal.
+    if (
+      m.chrome?.fallback &&
+      live &&
+      !exposed &&
+      result.unavailable &&
+      result.reason === 'smart_connection'
+    ) {
+      guard('fallback');
+      live.action('fallback')();
+      return inChrome(m, info?.uuid, cv, letterPdf, guard, live);
+    }
     return {
       state: result.unavailable
         ? 'erreur avant transmission'
