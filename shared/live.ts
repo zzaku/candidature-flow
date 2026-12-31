@@ -2,6 +2,8 @@ export const accents = ['#3656d9', '#08776d', '#a34321'];
 import { answerNames } from './answers.js';
 export const fields = {
   ...answerNames,
+  title: 'Civilité',
+  privacy: 'Choix de confidentialité',
   first: 'Prénom',
   last: 'Nom',
   name: 'Nom complet',

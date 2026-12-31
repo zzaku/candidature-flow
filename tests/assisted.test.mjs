@@ -1,7 +1,7 @@
 import { hash } from '../server/store.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bpceId, posting } from '../shared/posting.ts';
+import { bpceId, bpceForm, posting } from '../shared/posting.ts';
 import { sameReference } from '../server/web.ts';
 import { db, sync } from '../server/store.ts';
 import { allowed, grant, inspectOffer } from '../server/access.ts';
@@ -46,13 +46,30 @@ test('BPCE, diffusion publique récente, permission exacte et révocation', asyn
   );
   const check = await inspectOffer(offer);
   assert.ok(check.eligible);
-  assert.equal(check.auto, false);
+  assert.equal(check.auto, true);
+  const destination = bpceForm(base);
+  assert.deepEqual(check.urls, [base, destination]);
+  assert.ok(sameReference(destination, base));
+  assert.ok(!sameReference(destination.replace('12345', '12347'), base));
+  assert.ok(!sameReference(destination + '&next=other', base));
+  assert.ok(!sameReference(destination.replace('bpce.', 'other.'), base));
+  assert.ok(!sameReference(destination, oracle));
+  assert.ok(!allowed(destination));
   assert.throws(() => grant([base.replace('12345', '12346')], true));
   grant([base], true);
   assert.ok(allowed(base));
   assert.ok(!allowed(base.replace('fr_FR', 'en_GB')));
   grant([base], false);
   assert.ok(!allowed(base));
+  db.prepare("insert into listings values('bpce:bpce',?,?,?,'ok')").run(
+    hash('DEMO|' + oracle),
+    JSON.stringify({ ...offer, source: 'bpce', offerUrl: oracle, applyUrl: oracle }),
+    Date.now(),
+  );
+  const login = await inspectOffer({ ...offer, offerUrl: oracle });
+  assert.ok(login.eligible);
+  assert.equal(login.auto, false);
+  assert.deepEqual(login.urls, [oracle]);
   db.exec("update listings set data=json_set(data,'$.archive',json('true'))");
   assert.equal((await inspectOffer(offer)).eligible, false);
 });

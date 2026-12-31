@@ -45,7 +45,7 @@ test(
     );
     t.after(async () => {
       if (child.exitCode === null && !child.signalCode) {
-        child.kill('SIGKILL');
+        child.kill();
         await once(child, 'exit');
       }
     });

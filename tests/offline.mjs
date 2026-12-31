@@ -17,9 +17,19 @@ net.Socket.prototype.connect = function (...args) {
   return connect.apply(this, args);
 };
 const launch = chromium.launch.bind(chromium);
-chromium.launch = (options = {}) =>
-  launch({
+// Mock portal servers may leave review windows open. Close their browsers
+// before exiting, including when a test assertion aborts a batch.
+const server = process.argv[1]?.endsWith('/server/index.ts');
+const browsers = new Set();
+if (server)
+  process.once('SIGTERM', async () => {
+    await Promise.allSettled([...browsers].map((browser) => browser.close()));
+    process.exit(0);
+  });
+chromium.launch = async (options = {}) => {
+  const browser = await launch({
     ...options,
+    handleSIGTERM: !server,
     args: [
       ...(options.args || []),
       '--disable-background-networking',
@@ -28,4 +38,10 @@ chromium.launch = (options = {}) =>
       '--proxy-bypass-list=localhost;127.0.0.1',
     ],
   });
+  if (server) {
+    browsers.add(browser);
+    browser.once('disconnected', () => browsers.delete(browser));
+  }
+  return browser;
+};
 process.env.NODE_OPTIONS = '--import=./tests/offline.mjs';

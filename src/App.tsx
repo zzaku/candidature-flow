@@ -6,7 +6,8 @@ import { letterIssue } from '../shared/review';
 import { identity } from '../shared/identity';
 import { validEmail, recruitmentEmail, siteUrl } from '../shared/contact';
 import { AnswerBook, Permissions, SiteReview, type Review } from './Review';
-import { posting, bpceId } from '../shared/posting';
+import type { Choices } from '../shared/bpce';
+import { posting, bpceId, bpceForm } from '../shared/posting';
 import { combine, display, fields, keys, type FieldKey } from './lib/profile';
 import { readBackup } from './lib/backup';
 import { Search } from './Search';
@@ -786,6 +787,8 @@ function App() {
   const webTargets = sites;
   const filteredSites = filteredApplications.filter(siteReady).slice(0, 2000);
   const authorized = webTargets.filter((a) => !a.manual && !bpceId(a.offerUrl) && contacts[a.offerUrl]?.auto);
+  const requiresReview = webTargets.some((a) => bpceId(a.offerUrl));
+  useEffect(() => setAutoBatch(false), [selectedIds]);
   async function checkSites(targets: Application[], automatic = false) {
     if (webBusy || !targets.length) return;
     setWebBusy(targets[0].id);
@@ -796,14 +799,20 @@ function App() {
       if (
         data.missing.length ||
         data.results.some((r) => !r.eligible || r.urls.length) ||
-        targets.some((a) => a.manual)
+        targets.some((a) => a.manual || bpceId(a.offerUrl))
       ) {
         setActiveApplication(null);
-        setReview({ ...data, targets });
+        setReview({ ...data, targets, revision });
       } else
         await startBatch(
           targets,
-          automatic && data.results.every((r) => r.auto) && targets.every((a) => contacts[a.offerUrl]?.auto),
+          automatic
+            ? targets
+                .filter(
+                  (a) => contacts[a.offerUrl]?.auto && data.results.some((r) => r.id === a.id && r.auto),
+                )
+                .map((a) => a.id)
+            : [],
         );
     } catch (e) {
       setNotice({ type: 'error', text: (e as Error).message });
@@ -811,7 +820,12 @@ function App() {
       setWebBusy('');
     }
   }
-  async function startBatch(targets: Application[], automatic: boolean) {
+  async function startBatch(
+    targets: Application[],
+    automated: string[],
+    bpce?: { requestId: string; choices: Choices },
+  ) {
+    const automatic = new Set(automated);
     if (!targets.length) return;
     if (!cvFile || !profile.name.trim() || !validEmail(profile.email)) {
       setNotice({ type: 'error', text: 'Vérifie ton nom, ton e-mail et ton CV avant de commencer.' });
@@ -827,7 +841,7 @@ function App() {
           a.position +
           ' · ' +
           new URL(a.offerUrl).hostname +
-          (automatic && !bpceId(a.offerUrl) ? ' (envoi automatique)' : ' (validation finale manuelle)'),
+          (automatic.has(a.id) ? ' (envoi automatique)' : ' (validation finale manuelle)'),
       )
       .join('\n');
     if (
@@ -840,6 +854,13 @@ function App() {
           (resume
             ? 'En cas de blocage, le préremplissage pourra reprendre une fois sur la nouvelle étape pendant 60 secondes.\n'
             : '') +
+          (bpce
+            ? 'BPCE · ' +
+              bpce.choices.title +
+              ' · traitement de la candidature accepté · autres offres ' +
+              (bpce.choices.future ? 'acceptées' : 'refusées') +
+              '.\n'
+            : '') +
           description,
       )
     )
@@ -848,7 +869,7 @@ function App() {
     try {
       const revision = await session.save();
       const result = await post('/api/queue', {
-        requestId: crypto.randomUUID(),
+        requestId: bpce?.requestId ?? crypto.randomUUID(),
         mode: 'web',
         parallelism: parallel,
         profile,
@@ -864,7 +885,8 @@ function App() {
           url: a.offerUrl,
           letter: a.letter,
           resume,
-          auto: automatic && !bpceId(a.offerUrl),
+          auto: automatic.has(a.id),
+          bpce: automatic.has(a.id) && bpceForm(a.offerUrl) ? bpce?.choices : undefined,
         })),
       });
       setActiveApplication(null);
@@ -906,7 +928,7 @@ function App() {
     if (info?.closed) return <small>Offre indisponible · vérifie le site</small>;
     return (
       <div className="send-actions">
-        {detail && posting(link) && info?.auto === false && (
+        {detail && posting(link) && !bpceId(link) && info?.auto === false && (
           <small>Vérifie le site pour autoriser son préremplissage.</small>
         )}
         {byMail(a) && (
@@ -952,7 +974,11 @@ function App() {
                 ? 'Vérification du contact…'
                 : 'Aucune adresse de recrutement trouvée.'}{' '}
             {assisted
-              ? 'Chrome tentera de remplir les champs et de joindre tes PDF. Vérifie puis valide sur le site.'
+              ? bpceForm(link)
+                ? 'Choisis l’envoi automatique et réponds aux deux notices dans la vérification du site.'
+                : bpceId(link)
+                  ? 'Oracle demande une identification dans Chrome.'
+                  : 'Chrome tentera de remplir les champs et de joindre tes PDF. Vérifie puis valide sur le site.'
               : 'Le lien ouvre le site sans envoyer de candidature.'}
           </small>
         )}
@@ -1676,7 +1702,7 @@ function App() {
                           />
                           Reprendre la saisie après mon intervention (60 s)
                         </label>
-                        {authorized.length > 0 && (
+                        {!requiresReview && authorized.length > 0 && (
                           <label>
                             <input
                               type="checkbox"
@@ -1689,12 +1715,18 @@ function App() {
                         <button
                           className="button button-primary"
                           disabled={!!webBusy || aiGenerating}
-                          onClick={() => checkSites(webTargets, autoBatch)}
+                          onClick={() => checkSites(webTargets, !requiresReview && autoBatch)}
                         >
                           {webBusy ? 'Vérification…' : 'Enchaîner les sites (' + webTargets.length + ')'}
                         </button>
-                        {!authorized.length && (
-                          <small>Préremplissage et étapes automatiques · validation finale manuelle</small>
+                        {requiresReview ? (
+                          <small>
+                            Choisis le dépôt automatique ou le préremplissage dans la vérification du lot.
+                          </small>
+                        ) : (
+                          !authorized.length && (
+                            <small>Préremplissage et étapes automatiques · validation finale manuelle</small>
+                          )
                         )}
                       </>
                     )}

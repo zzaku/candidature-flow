@@ -3,7 +3,7 @@ import { installInbox } from './inbox.js';
 import { installVersions } from './versions.js';
 import { installProviders } from './providers.js';
 import { installAccess, permissions } from './access.js';
-import { bpceId } from '../shared/posting.js';
+import { installNotices } from './bpceNotices.js';
 import { installSchedule } from './schedule.js';
 import { installEmployers } from './employers.js';
 import { installRegistry, collectBoard } from './collect.js';
@@ -247,6 +247,7 @@ app.post('/api/discover', async (req, res, next) => {
 
 installInbox(app);
 installAccess(app);
+installNotices(app);
 installVersions(app);
 installProviders(app);
 installSchedule(app);
@@ -379,6 +380,7 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
     const result = await openWeb(
       {
         resume: m.resume,
+        bpce: m.bpce,
         uuid: info?.uuid,
         url: m.url,
         profile: m.profile,
@@ -388,7 +390,7 @@ installQueue(app, async (m, cv, simulate, guard, web, live) => {
         guard,
         live,
       },
-      m.auto && !bpceId(m.url),
+      m.auto,
     );
     return {
       state: result.confirmed
