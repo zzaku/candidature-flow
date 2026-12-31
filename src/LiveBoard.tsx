@@ -92,7 +92,11 @@ function FormMap({ frame, history }: { frame: Frame; history: Frame[] }) {
         </div>
       ) : (
         <span className="live-wait">
-          {frame.action === 'open' ? 'Connexion au portail' : 'Aucune position visible'}
+          {frame.action === 'open'
+            ? frame.done
+              ? 'Page ouverte'
+              : 'Ouverture du portail'
+            : 'Aucune position visible'}
         </span>
       )}
     </div>

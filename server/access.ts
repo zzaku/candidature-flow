@@ -1,3 +1,4 @@
+import { smartForms } from './smart.js';
 import { letterIssue } from '../shared/review.js';
 import { z } from 'zod';
 import type { Express } from 'express';
@@ -87,8 +88,7 @@ export async function inspectOffer(a: Application) {
       urls.add(info.apply);
     if (u.hostname === 'jobs.lever.co')
       urls.add(u.origin + '/' + u.pathname.split('/')[1] + '/' + ref.id + '/apply');
-    if (u.hostname === 'jobs.smartrecruiters.com' && info.uuid && /^[a-f0-9-]{32,36}$/i.test(info.uuid))
-      urls.add(u.origin + '/oneclick-ui/company/' + u.pathname.split('/')[1] + '/publication/' + info.uuid);
+    for (const form of smartForms(url, info.uuid)) urls.add(form);
     for (const target of urls) proposed.set(target, { url, until: Date.now() + (actual ? 1800000 : 600000) });
     return {
       id: a.id,
@@ -110,7 +110,7 @@ export function installAccess(app: Express) {
   app.post('/api/permissions', (req, res) => {
     const input = z
       .object({
-        urls: z.array(z.string().max(2000)).min(1).max(6000),
+        urls: z.array(z.string().max(2000)).min(1).max(8000),
         enable: z.boolean(),
         confirmed: z.literal(true),
       })

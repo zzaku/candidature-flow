@@ -22,6 +22,9 @@ function forget(id: number) {
   expiry.delete(id);
   runs.delete(id);
 }
+export function isFormOpen(id: number) {
+  return held.has(id);
+}
 export function heldWindows() {
   return held.size;
 }

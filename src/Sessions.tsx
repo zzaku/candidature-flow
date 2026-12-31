@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Application, CandidateProfile, AppConfig } from './types';
 export type Job = {
   followup?: number;
+  exposed?: number;
   id: number;
   application: string;
   campaign: string;
@@ -37,6 +38,15 @@ const reasons: Record<string, string> = {
   temporary: 'Erreur temporaire',
   config: 'Configuration incomplète',
   connection: 'Connexion impossible',
+  smart_denied: 'SmartRecruiters refuse l’accès au formulaire (403 ou 401). Aucun dossier transmis.',
+  smart_limit: 'SmartRecruiters limite les accès (429). Aucun dossier transmis.',
+  smart_unavailable: 'Formulaire SmartRecruiters inaccessible avant toute saisie. Vérifie l’annonce.',
+  smart_closed: 'Formulaire SmartRecruiters introuvable ou retiré.',
+  smart_destination:
+    'Lien différent de la publication SmartRecruiters autorisée. Vérifie les adresses du lot.',
+  smart_ambiguous: 'Plusieurs liens de candidature différents. Vérifie le poste dans Chrome.',
+  smart_form: 'La page SmartRecruiters ne présente pas de formulaire reconnu.',
+
   letter_review: 'Vérifie le poste et l’entreprise dans la lettre',
   invalid: 'Dossier incomplet',
   paused: 'Pause demandée',
@@ -179,6 +189,7 @@ export function useSessions(profile: CandidateProfile, applications: Application
   }, []);
   return {
     queue,
+    applications,
     quota,
     issue: offline ? 'Serveur indisponible. Dernier état connu.' : issue,
     save,
@@ -212,7 +223,13 @@ export function Sessions({
     post(url, data)
       .then(() => {
         session.refreshSoon();
-        notify(url.startsWith('/api/form/') ? 'Formulaire affiché dans Chrome.' : 'Action enregistrée.');
+        notify(
+          url === '/api/tasks/clear-smart-openings'
+            ? 'Dossiers débloqués. Sélectionne-les dans Mes candidatures pour vérifier les nouveaux liens.'
+            : url.startsWith('/api/form/')
+              ? 'Formulaire affiché dans Chrome.'
+              : 'Action enregistrée.',
+        );
       })
       .catch((e) => notify(e.message));
   const keys = ['campaign', 'state', 'reason', 'mode', 'company'] as const;
@@ -221,6 +238,23 @@ export function Sessions({
   const visible = (filters.review ? review : queue).filter((j) =>
     keys.every((k) => !filters[k] || filters[k] === j[k]),
   );
+  const byID = new Map(session.applications.map((a) => [a.id, a]));
+  const stalled = visible
+    .flatMap((j) => {
+      const a = byID.get(j.application);
+      return a &&
+        a.status === 'ready' &&
+        !a.sentAt &&
+        a.offerUrl?.startsWith('https://jobs.smartrecruiters.com/') &&
+        j.mode === 'web' &&
+        j.phase === 'open' &&
+        j.reason === 'ambiguous' &&
+        j.state === 'intervention' &&
+        j.exposed === 0
+        ? [{ id: j.id, title: a.company + ' · ' + a.position }]
+        : [];
+    })
+    .slice(0, 2000);
   const when = (n: number) => new Date(n).toLocaleString('fr-FR');
   return (
     <section className="panel discovery sessions">
@@ -331,6 +365,41 @@ export function Sessions({
           </label>
         ))}
       </div>
+      {!!stalled.length && (
+        <div className="upgrade">
+          <h3>Ouvertures SmartRecruiters bloquées ({stalled.length})</h3>
+          <p>
+            La saisie automatique n’a pas commencé. Si tu as terminé un dépôt toi-même, confirme-le d’abord
+            sur sa ligne. Ferme les anciennes fenêtres avant de débloquer les autres dossiers.
+          </p>
+          <details>
+            <summary>Voir les postes concernés</summary>
+            <ul>
+              {stalled.map((r) => (
+                <li key={r.id}>{r.title}</li>
+              ))}
+            </ul>
+          </details>
+          <button
+            type="button"
+            className="button button-outline"
+            onClick={() => {
+              if (
+                confirm(
+                  'As-tu vérifié qu’aucune de ces candidatures n’a été déposée et fermé les formulaires ? Les anciennes tentatives seront annulées. Aucun envoi ne sera lancé.\n' +
+                    stalled.map((r) => r.title).join('\n'),
+                )
+              )
+                void run('/api/tasks/clear-smart-openings', {
+                  ids: stalled.map((r) => r.id),
+                  verified: true,
+                });
+            }}
+          >
+            Débloquer les dossiers sans dépôt ({stalled.length})
+          </button>
+        </div>
+      )}
       <p>
         {visible.length} dossier(s) ·{' '}
         {[...new Set(visible.map((j) => j.state))]
@@ -368,12 +437,23 @@ export function Sessions({
           )}
           <strong>
             {j.followup ? 'Relance · ' : ''}
-            {j.company || 'Ancien dossier'} · {j.mode} · {j.state}
+            {j.company || 'Ancien dossier'}
+            {j.mode === 'web' && byID.get(j.application)?.position
+              ? ' · ' + byID.get(j.application)?.position
+              : ''}{' '}
+            · {j.mode} · {j.state}
           </strong>
           <p>
             {reasons[j.reason] || j.reason} · {j.phase} · {j.attempts} tentative(s) ·{' '}
             {j.state === 'attente' ? 'Dès le ' + when(j.due) : when(j.updated)}
           </p>
+          {j.mode === 'web' &&
+            j.reason.startsWith('smart_') &&
+            byID.get(j.application)?.offerUrl?.startsWith('https://jobs.smartrecruiters.com/') && (
+              <a href={byID.get(j.application)?.offerUrl} target="_blank" rel="noreferrer">
+                Consulter l’annonce SmartRecruiters
+              </a>
+            )}
           {needsReview(j) && (
             <div className="session-actions">
               {j.mode === 'web' && (
